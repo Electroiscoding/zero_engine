@@ -120,10 +120,10 @@ void zero_race_camera_update(ZeroRaceCamera *rcam,
 
     /* 2. Speed and dynamic FOV dilation */
     float speed = vec3_length(car_velocity);
-    const float v_max = 72.222f; /* 260 km/h in m/s */
-    float speed_ratio = fminf(speed / v_max, 1.0f);
-    float fov_dilation = powf(speed_ratio, rcam->fov_dilation_rate);
-    float target_fov_deg = rcam->base_fov_deg + fov_dilation * (80.0f - rcam->base_fov_deg);
+    float speed_kmh = speed * 3.6f;
+    float fov_boost = 18.0f * logf(1.0f + speed_kmh / 120.0f);
+    float target_fov_deg = rcam->base_fov_deg + fov_boost;
+    if (target_fov_deg > 82.0f) target_fov_deg = 82.0f;
 
     /* 3. Vehicle acceleration tracking */
     Vec3 car_accel = vec3(0.0f, 0.0f, 0.0f);
@@ -141,7 +141,6 @@ void zero_race_camera_update(ZeroRaceCamera *rcam,
 
     switch (rcam->mode) {
         case ZERO_CAM_CHASE: {
-            /* 2nd-order critically damped translation spring and target tracking */
             Vec3 cam_up_ref = vec3(0.0f, 1.0f, 0.0f);
             if (car_up.y > 0.40f) {
                 cam_up_ref = vec3_normalize(vec3_add(vec3_scale(vec3(0.0f, 1.0f, 0.0f), 0.85f), vec3_scale(car_up, 0.15f)));
@@ -155,21 +154,22 @@ void zero_race_camera_update(ZeroRaceCamera *rcam,
                 car_fwd_flat = vec3(0.0f, 0.0f, 1.0f);
             }
 
-            const float h_chase = 2.4f;
-            const float d_chase = 6.8f;
+            const float h_chase = 1.80f;
+            const float d_chase = 5.8f;
             Vec3 ideal_pos = vec3_sub(
                 vec3_add(car_position, vec3_scale(cam_up_ref, h_chase)),
                 vec3_scale(car_fwd_flat, d_chase)
             );
             Vec3 ideal_target = vec3_add(
-                vec3_add(car_position, vec3_scale(cam_up_ref, 1.1f)),
-                vec3_scale(car_fwd_flat, 3.5f)
+                vec3_add(car_position, vec3_scale(cam_up_ref, 0.65f)),
+                vec3_scale(car_fwd_flat, 2.5f)
             );
 
             if (is_first_update) {
                 rcam->current_pos = ideal_pos;
                 rcam->current_target = ideal_target;
                 rcam->current_velocity = car_velocity;
+                rcam->position_accel = vec3(0.0f, 0.0f, 0.0f);
                 rcam->current_target_vel = car_velocity;
                 rcam->transition_start_pos = ideal_pos;
                 rcam->transition_start_target = ideal_target;
@@ -184,29 +184,28 @@ void zero_race_camera_update(ZeroRaceCamera *rcam,
                 vec3_scale(car_right, sinf(tilt_angle))
             ));
 
-            /* Critically damped spring integration */
+            /* Critically damped translation spring with 4-step substepping */
             float k = rcam->spring_stiffness;
             float c = 2.0f * sqrtf(k) * rcam->damping_ratio;
 
-            float sub_dt = dt;
-            int steps = 1;
-            if (dt > 0.033f) {
-                steps = (int)(dt / 0.016f) + 1;
-                sub_dt = dt / (float)steps;
-            }
+            const int steps = 4;
+            float sub_dt = dt / (float)steps;
 
             for (int s = 0; s < steps; ++s) {
-                /* Position spring */
                 Vec3 delta_p = vec3_sub(ideal_pos, rcam->current_pos);
-                Vec3 f_spring = vec3_sub(vec3_scale(delta_p, k), vec3_scale(rcam->current_velocity, c));
+                Vec3 rel_vel = vec3_sub(rcam->current_velocity, car_velocity);
+                Vec3 f_spring = vec3_sub(vec3_scale(delta_p, k), vec3_scale(rel_vel, c));
                 rcam->current_velocity = vec3_add(rcam->current_velocity, vec3_scale(f_spring, sub_dt));
                 rcam->current_pos = vec3_add(rcam->current_pos, vec3_scale(rcam->current_velocity, sub_dt));
+            }
 
-                /* Look-at target spring */
-                Vec3 delta_t = vec3_sub(ideal_target, rcam->current_target);
-                Vec3 ft_spring = vec3_sub(vec3_scale(delta_t, k * 1.33f), vec3_scale(rcam->current_target_vel, c * 1.15f));
-                rcam->current_target_vel = vec3_add(rcam->current_target_vel, vec3_scale(ft_spring, sub_dt));
-                rcam->current_target = vec3_add(rcam->current_target, vec3_scale(rcam->current_target_vel, sub_dt));
+            rcam->current_target = vec3_add(rcam->current_target, vec3_scale(vec3_sub(ideal_target, rcam->current_target), fminf(1.0f, dt * 18.0f)));
+
+            Vec3 to_target = vec3_sub(rcam->current_target, rcam->current_pos);
+            float dist_to_tgt = vec3_length(to_target);
+            if (dist_to_tgt < 3.5f) {
+                Vec3 back_dir = (dist_to_tgt > 0.1f) ? vec3_scale(to_target, -1.0f / dist_to_tgt) : vec3_scale(car_fwd_flat, -1.0f);
+                rcam->current_pos = vec3_add(rcam->current_target, vec3_scale(back_dir, 3.5f));
             }
 
             mode_pos = rcam->current_pos;
@@ -357,6 +356,14 @@ void zero_race_camera_update(ZeroRaceCamera *rcam,
     if (vec3_length_sq(fwd) < 1e-6f) {
         fwd = vec3(0.0f, 0.0f, 1.0f);
     } else {
+        fwd = vec3_normalize(fwd);
+    }
+
+    if (fwd.y < -0.42f) {
+        fwd.y = -0.42f;
+        fwd = vec3_normalize(fwd);
+    } else if (fwd.y > 0.35f) {
+        fwd.y = 0.35f;
         fwd = vec3_normalize(fwd);
     }
 

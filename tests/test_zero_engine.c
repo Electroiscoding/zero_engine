@@ -449,9 +449,10 @@ static void test_csm_cascades_and_math(void) {
     zero_csm_calculate_splits(0.1f, 150.0f, 0.75f, splits);
 
     TEST_ASSERT(splits[0] > 0.1f, "Split 0 must be greater than near plane");
-    TEST_ASSERT(splits[1] > splits[0], "Split 1 must be strictly greater than Split 0");
-    TEST_ASSERT(splits[2] > splits[1], "Split 2 must be strictly greater than Split 1");
-    TEST_ASSERT(fabsf(splits[2] - 150.0f) < 1.0f, "Final split must equal max distance");
+    for (int s = 1; s < ZERO_CSM_CASCADE_COUNT; ++s) {
+        TEST_ASSERT(splits[s] > splits[s - 1], "Split s must be strictly greater than Split s-1");
+    }
+    TEST_ASSERT(fabsf(splits[ZERO_CSM_CASCADE_COUNT - 1] - 150.0f) < 1.0f, "Final split must equal max distance");
 
     ZeroCamera cam = zero_camera_create(vec3(0, 5, 0), 60.0f, 16.0f / 9.0f, 0.1f, 150.0f);
     Vec3 center;

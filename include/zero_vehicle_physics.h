@@ -4,6 +4,7 @@
 #include "zero_core.h"
 #include "zero_math.h"
 #include "zero_vehicle.h"
+#include "zero_vehicle_config.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -11,7 +12,7 @@ extern "C" {
 
 // Physical Constants & Vehicle Configuration
 #define ZERO_VEHICLE_MASS             1150.0f     // kg
-#define ZERO_SUSP_REST_LENGTH         0.55f       // meters
+#define ZERO_SUSP_REST_LENGTH         0.22f       // meters
 #define ZERO_SUSP_SPRING_K            44000.0f    // N/m
 #define ZERO_SUSP_DAMPER_C            3600.0f     // Ns/m
 #define ZERO_TIRE_RADIUS              0.37f       // meters
@@ -33,6 +34,16 @@ extern "C" {
 #define ZERO_TRANS_SHIFT_TIME         0.18f       // seconds
 #define ZERO_TRANS_LOCKOUT_TIME       0.50f       // seconds
 #define ZERO_TRANS_TORQUE_CUT         0.40f       // Torque cut factor during shifting
+
+// Physical Guardrail & Barrier Collision Dynamics
+#define ZERO_BARRIER_GLANCING_MAX_VN    3.50f     // Max normal impact speed (m/s) considered glancing scrape
+#define ZERO_BARRIER_RESTITUTION_GLANCE 0.20f     // Normal restitution coefficient for glancing scrapes
+#define ZERO_BARRIER_RESTITUTION_DIRECT 0.45f     // Normal restitution coefficient for blunt crashes
+#define ZERO_BARRIER_MAX_REBOUND_GLANCE 1.25f     // Max normal separation speed after scrape (m/s)
+#define ZERO_BARRIER_FRICTION_GLANCE    0.025f    // Tangential speed loss ratio during glancing scrape
+#define ZERO_BARRIER_FRICTION_DIRECT    0.180f    // Tangential speed loss ratio during blunt impact
+#define ZERO_BARRIER_ALIGN_TORQUE       1.50f     // Deflection torque aligning chassis with guardrail tangent
+#define ZERO_BARRIER_BLUNT_TORQUE       3.50f     // Deflection torque spinning chassis away on blunt crash
 
 typedef enum ZeroGear {
     ZERO_GEAR_REVERSE = -1,
@@ -73,6 +84,12 @@ typedef struct ZeroVehicleEnhanced {
     ZeroWheel wheels[4];
     float anti_roll_stiffness_front; // 8500 N/m
     float anti_roll_stiffness_rear;  // 5200 N/m
+    float suspension_heave;          // Vertical chassis displacement from suspension compression (m)
+    float chassis_pitch;             // Dynamic body pitch angle from weight transfer (rad)
+    float chassis_roll;              // Dynamic body roll angle from lateral ARB / centrifugal force (rad)
+    float visual_steer_angle;        // Front wheel visual steer angle incorporating counter-steering (rad)
+    float bottom_out_timer;          // Seconds since bump-stop bottom-out
+    bool is_bottomed_out;            // Flag set when suspension bottoms out on hard landing
 
     // Powertrain & Transmission
     ZeroTransmission transmission;
@@ -95,6 +112,21 @@ typedef struct ZeroVehicleEnhanced {
     float best_lap_time;
     float track_progress_s;      // Arc length progress along spline circuit
     int race_position;           // 1st to 4th ranking
+    uint32_t quadrant_mask;      // Checkpoint quadrant validation gate
+
+    // Arcade Adrenaline: Ramanujan Overdrive, Nitro Shockwave & Airborne Stunts
+    float nitro_meter;           // [0.0, 1.0] boost reservoir
+    bool is_boosting;            // Overdrive active flag
+    bool is_shockwave;           // Nitro Shockwave tier-2 boost flag
+    float draft_factor;          // [0.0, 1.0] slipstream wake suction factor
+    float drift_score;           // Cumulative arcade drift score
+    float airtime;               // Seconds airborne in current jump
+    float spin_angle;            // Cumulative yaw rotation during 360 flat spin
+    bool is_flat_spinning;       // Aerial flat spin stunt active
+    float stunt_reward_timer;    // HUD stunt banner timer
+    bool is_barrel_rolling;      // Aerial barrel roll stunt active
+    float roll_angle;            // Cumulative roll rotation during barrel roll
+    float barrel_roll_reward_timer; // HUD barrel roll banner timer
 
     // Aerodynamics Subsystem
     float aero_drag_coeff;       // CD * frontal area (nominal 0.704 m^2)
@@ -102,10 +134,17 @@ typedef struct ZeroVehicleEnhanced {
     float aero_rear_downforce;   // Active rear wing downforce coefficient (1.65 m^2)
     float aero_diffuser_factor;  // Ground-effect underbody suction (0.85 m^2)
     float aero_airbrake_active;  // Dynamic spoiler airbrake deployment (0.0 to 1.0)
+    float barrier_hit_speed;     // Speed (m/s) when car struck boundary, reset by game loop
+    Vec3 barrier_hit_pos;        // World position of boundary impact point
+    Vec3 barrier_hit_normal;     // Inward surface normal of boundary impact
+
+    // Data-Driven Component Config
+    ZeroVehicleTuningProfile config;
 } ZeroVehicleEnhanced;
 
 // Vehicle Lifecycle & Simulation API
 ZeroVehicleEnhanced zero_vehicle_enhanced_create(Vec3 spawn_pos, Quat spawn_rot);
+ZeroVehicleEnhanced zero_vehicle_enhanced_create_with_config(Vec3 spawn_pos, Quat spawn_rot, const ZeroVehicleTuningProfile *config);
 void zero_vehicle_enhanced_reset(ZeroVehicleEnhanced *car, Vec3 spawn_pos, Quat spawn_rot);
 void zero_vehicle_enhanced_update(ZeroVehicleEnhanced *car, float dt, ZeroGroundHeightFn ground_fn);
 
@@ -122,7 +161,7 @@ void zero_vehicle_apply_brush_tire_friction(
     float sub_dt,
     Vec3 *out_tire_force
 );
-void zero_vehicle_update_drift_telemetry(ZeroVehicleEnhanced *car);
+void zero_vehicle_update_drift_telemetry(ZeroVehicleEnhanced *car, float dt);
 
 // Multi-Element Aerodynamics API
 void zero_vehicle_apply_aerodynamics(

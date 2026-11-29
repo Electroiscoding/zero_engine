@@ -48,11 +48,14 @@ typedef void (*PFNGLREADBUFFERPROC)(GLenum src);
 /* Texture units & parameters */
 typedef void (*PFNGLACTIVETEXTUREPROC)(GLenum texture);
 typedef void (*PFNGLTEXPARAMETERFVPROC)(GLenum target, GLenum pname, const GLfloat *params);
+typedef void (*PFNGLGENERATEMIPMAPPROC)(GLenum target);
 
 /* Additional uniform setters */
 typedef void (*PFNGLUNIFORM1IPROC)(GLint location, GLint v0);
 typedef void (*PFNGLUNIFORM1IVPROC)(GLint location, GLsizei count, const GLint *value);
 typedef void (*PFNGLUNIFORM1FVPROC)(GLint location, GLsizei count, const GLfloat *value);
+typedef void (*PFNGLUNIFORM2FPROC)(GLint location, GLfloat v0, GLfloat v1);
+typedef void (*PFNGLUNIFORM4FPROC)(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3);
 typedef void (*PFNGLUNIFORM3FVPROC)(GLint location, GLsizei count, const GLfloat *value);
 
 typedef struct ZeroGL {
@@ -100,11 +103,14 @@ typedef struct ZeroGL {
     /* Texture Units & Parameters */
     PFNGLACTIVETEXTUREPROC glActiveTexture;
     PFNGLTEXPARAMETERFVPROC glTexParameterfv;
+    PFNGLGENERATEMIPMAPPROC glGenerateMipmap;
 
     /* Uniforms */
     PFNGLUNIFORM1IPROC glUniform1i;
     PFNGLUNIFORM1IVPROC glUniform1iv;
     PFNGLUNIFORM1FVPROC glUniform1fv;
+    PFNGLUNIFORM2FPROC glUniform2f;
+    PFNGLUNIFORM4FPROC glUniform4f;
     PFNGLUNIFORM3FVPROC glUniform3fv;
 } ZeroGL;
 

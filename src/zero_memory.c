@@ -94,7 +94,7 @@ void zero_scratch_shutdown(void) {
 ZeroScratch zero_scratch_get(ZeroArena *conflict) {
     ZeroScratch scratch;
     if (!g_scratch_initialized) {
-        zero_scratch_init(32 * 1024 * 1024);
+        zero_scratch_init(256 * 1024 * 1024);
     }
 
     ZeroArena *selected = &g_scratch_arenas[0];

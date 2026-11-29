@@ -51,6 +51,7 @@ typedef ptrdiff_t GLintptr;
 #define GL_TEXTURE_WRAP_T 0x2803
 #define GL_NEAREST 0x2600
 #define GL_LINEAR 0x2601
+#define GL_LINEAR_MIPMAP_LINEAR 0x2703
 #define GL_REPEAT 0x2901
 #define GL_CLAMP_TO_EDGE 0x812F
 #define GL_VERTEX_SHADER 0x8B31
@@ -113,6 +114,28 @@ typedef ptrdiff_t GLintptr;
 #define GL_TEXTURE5                     0x84C5
 #define GL_TEXTURE6                     0x84C6
 #define GL_TEXTURE7                     0x84C7
+#define GL_TEXTURE8                     0x84C8
+#define GL_TEXTURE9                     0x84C9
+#define GL_TEXTURE10                    0x84CA
+#define GL_TEXTURE11                    0x84CB
+#define GL_TEXTURE12                    0x84CC
+#define GL_TEXTURE13                    0x84CD
+#define GL_TEXTURE14                    0x84CE
+#define GL_TEXTURE15                    0x84CF
+
+/* Internal Formats & Data Types */
+#define GL_RGBA8                        0x8058
+#define GL_RGB8                         0x8051
+#define GL_RGBA16F                      0x881A
+#define GL_RGB16F                       0x881B
+#define GL_RGBA32F                      0x8814
+#define GL_RGB32F                       0x8815
+#define GL_R16F                         0x822D
+#define GL_RG16F                        0x822F
+#define GL_HALF_FLOAT                   0x140B
+#define GL_FUNC_ADD                     0x8006
+#define GL_SRC_COLOR                    0x0300
+#define GL_ONE_MINUS_SRC_COLOR          0x0301
 
 /* Rasterization and Culling */
 #define GL_CULL_FACE                    0x0B44
@@ -195,5 +218,7 @@ extern void glCullFace(GLenum mode);
 extern void glPolygonOffset(GLfloat factor, GLfloat units);
 extern void glDrawBuffer(GLenum buf);
 extern void glReadBuffer(GLenum src);
+extern void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLvoid *pixels);
+extern GLenum glGetError(void);
 
 #endif

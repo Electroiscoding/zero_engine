@@ -1,4 +1,5 @@
 #include "zero_image.h"
+#include "zero_gl_loader.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -206,13 +207,14 @@ GLuint zero_image_upload_texture(const ZeroImage *image) {
     if (!tex) return 0;
 
     glBindTexture(GL_TEXTURE_2D, tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 
     GLenum format = (image->channels == 4) ? GL_RGBA : GL_RGB;
     glTexImage2D(GL_TEXTURE_2D, 0, (GLint)format, (GLsizei)image->width, (GLsizei)image->height, 0, format, GL_UNSIGNED_BYTE, image->pixels);
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glBindTexture(GL_TEXTURE_2D, 0);
 
     return tex;

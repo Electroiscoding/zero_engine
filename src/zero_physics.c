@@ -4,12 +4,6 @@
 #include <stdio.h>
 #include <math.h>
 
-static inline Vec3 quat_rotate_vec3(Quat q, Vec3 v) {
-    Vec3 qv = vec3(q.x, q.y, q.z);
-    Vec3 uv = vec3_cross(qv, v);
-    Vec3 uuv = vec3_cross(qv, uv);
-    return vec3_add(v, vec3_scale(vec3_add(vec3_scale(uv, q.w), uuv), 2.0f));
-}
 
 static inline Vec3 quat_unrotate_vec3(Quat q, Vec3 v) {
     Quat inv_q = quat_conjugate(q);

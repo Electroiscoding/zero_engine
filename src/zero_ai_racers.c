@@ -1,4 +1,5 @@
 #include "zero_ai_racers.h"
+#include "zero_track_mesh.h"
 #include <math.h>
 #include <string.h>
 #include <stdbool.h>
@@ -32,14 +33,37 @@ static inline Vec3 apply_world_inv_inertia(Quat orientation, Vec3 inv_inertia, V
     return rotate_vector_by_quat(orientation, local_res);
 }
 
+static int s_active_track_idx = -1;
+
+void zero_track_set_active_track(int track_idx) {
+    if (track_idx < 0) track_idx = 0;
+    if (track_idx > 2) track_idx = 2;
+    if (track_idx != s_active_track_idx) {
+        s_active_track_idx = track_idx;
+        s_spline_initialized = false;
+        ZeroTrackRamp rps[ZERO_TRACK_MAX_RAMPS];
+        int count = zero_track_generate_ramps(zero_track_get_spline(track_idx), ZERO_TRACK_SPLINE_COUNT, rps, ZERO_TRACK_MAX_RAMPS);
+        zero_track_set_active_ramps(rps, count);
+    }
+}
+
+int zero_track_get_active_track(void) {
+    return s_active_track_idx;
+}
+
+const float (*zero_track_get_active_spline(void))[2] {
+    return zero_track_get_spline(s_active_track_idx);
+}
+
 static void init_spline_tables_once(void) {
     if (s_spline_initialized) return;
 
+    const float (*spline)[2] = zero_track_get_active_spline();
     float accum_s = 0.0f;
     for (int i = 0; i < ZERO_TRACK_SPLINE_COUNT; ++i) {
         int next_i = (i + 1) % ZERO_TRACK_SPLINE_COUNT;
-        float dx = g_track_spline[next_i][0] - g_track_spline[i][0];
-        float dz = g_track_spline[next_i][1] - g_track_spline[i][1];
+        float dx = spline[next_i][0] - spline[i][0];
+        float dz = spline[next_i][1] - spline[i][1];
         float seg_len = sqrtf(dx * dx + dz * dz);
         if (seg_len < 1e-4f) seg_len = 1e-4f;
 
@@ -53,12 +77,12 @@ static void init_spline_tables_once(void) {
         int prev_i = (i + ZERO_TRACK_SPLINE_COUNT - 1) % ZERO_TRACK_SPLINE_COUNT;
         int next_i = (i + 1) % ZERO_TRACK_SPLINE_COUNT;
 
-        float tin_x = (g_track_spline[i][0] - g_track_spline[prev_i][0]) / s_segment_lengths[prev_i];
-        float tin_z = (g_track_spline[i][1] - g_track_spline[prev_i][1]) / s_segment_lengths[prev_i];
+        float tin_x = (spline[i][0] - spline[prev_i][0]) / s_segment_lengths[prev_i];
+        float tin_z = (spline[i][1] - spline[prev_i][1]) / s_segment_lengths[prev_i];
         Vec3 t_in = vec3_normalize(vec3(tin_x, 0.0f, tin_z));
 
-        float tout_x = (g_track_spline[next_i][0] - g_track_spline[i][0]) / s_segment_lengths[i];
-        float tout_z = (g_track_spline[next_i][1] - g_track_spline[i][1]) / s_segment_lengths[i];
+        float tout_x = (spline[next_i][0] - spline[i][0]) / s_segment_lengths[i];
+        float tout_z = (spline[next_i][1] - spline[i][1]) / s_segment_lengths[i];
         Vec3 t_out = vec3_normalize(vec3(tout_x, 0.0f, tout_z));
 
         Vec3 t_node = vec3_normalize(vec3_add(t_in, t_out));
@@ -81,8 +105,8 @@ static void init_spline_tables_once(void) {
             s_max_corner_speeds[i] = 75.0f; // Straight: max top speed 270 km/h
         } else {
             float r = 1.0f / curvature;
-            float v_corner = sqrtf(mu * g * r * 0.68f);
-            if (v_corner < 15.0f) v_corner = 15.0f;
+            float v_corner = sqrtf(mu * g * r * 0.60f);
+            if (v_corner < 8.5f) v_corner = 8.5f;
             if (v_corner > 75.0f) v_corner = 75.0f;
             s_max_corner_speeds[i] = v_corner;
         }
@@ -114,8 +138,9 @@ static Vec3 evaluate_spline_aim_point(float s, float lateral_offset, int *out_no
     if (u < 0.0f) u = 0.0f;
     if (u > 1.0f) u = 1.0f;
 
-    Vec3 p0 = vec3(g_track_spline[seg_idx][0], 0.0f, g_track_spline[seg_idx][1]);
-    Vec3 p1 = vec3(g_track_spline[next_idx][0], 0.0f, g_track_spline[next_idx][1]);
+    const float (*spline)[2] = zero_track_get_active_spline();
+    Vec3 p0 = vec3(spline[seg_idx][0], 0.0f, spline[seg_idx][1]);
+    Vec3 p1 = vec3(spline[next_idx][0], 0.0f, spline[next_idx][1]);
     Vec3 center = vec3_add(vec3_scale(p0, 1.0f - u), vec3_scale(p1, u));
 
     Vec3 n0 = s_normals[seg_idx];
@@ -139,7 +164,7 @@ float zero_track_get_max_corner_speed(int node_idx, float aggressiveness) {
     init_spline_tables_once();
     int idx = ((node_idx % ZERO_TRACK_SPLINE_COUNT) + ZERO_TRACK_SPLINE_COUNT) % ZERO_TRACK_SPLINE_COUNT;
     float speed = s_max_corner_speeds[idx] * aggressiveness;
-    if (speed < 14.0f) speed = 14.0f;
+    if (speed < 8.0f) speed = 8.0f;
     if (speed > 75.0f) speed = 75.0f;
     return speed;
 }
@@ -147,16 +172,17 @@ float zero_track_get_max_corner_speed(int node_idx, float aggressiveness) {
 void zero_track_find_nearest_segment(Vec3 pos, int *out_node_idx, float *out_t, float *out_dist_sq) {
     init_spline_tables_once();
 
+    const float (*spline)[2] = zero_track_get_active_spline();
     int best_idx = 0;
     float best_t = 0.0f;
     float best_dist_sq = 1e30f;
 
     for (int i = 0; i < ZERO_TRACK_SPLINE_COUNT; ++i) {
         int next_i = (i + 1) % ZERO_TRACK_SPLINE_COUNT;
-        float ax = g_track_spline[i][0];
-        float az = g_track_spline[i][1];
-        float bx = g_track_spline[next_i][0];
-        float bz = g_track_spline[next_i][1];
+        float ax = spline[i][0];
+        float az = spline[i][1];
+        float bx = spline[next_i][0];
+        float bz = spline[next_i][1];
 
         float abx = bx - ax;
         float abz = bz - az;
@@ -210,8 +236,9 @@ void zero_ai_extract_observations(const ZeroVehicleEnhanced *car, const ZeroRace
     float lat_dist = sqrtf(dist_sq);
 
     int next_seg = (seg + 1) % ZERO_TRACK_SPLINE_COUNT;
-    float tx = g_track_spline[next_seg][0] - g_track_spline[seg][0];
-    float tz = g_track_spline[next_seg][1] - g_track_spline[seg][1];
+    const float (*spline)[2] = zero_track_get_active_spline();
+    float tx = spline[next_seg][0] - spline[seg][0];
+    float tz = spline[next_seg][1] - spline[seg][1];
     float spline_yaw = atan2f(tx, tz);
 
     float car_yaw = atan2f(fwd.x, fwd.z);
@@ -278,10 +305,19 @@ ZeroAIController zero_ai_controller_create_nn(uint32_t car_index, ZeroAIPersonal
     ai.personality = personality;
     ai.nn_model = zero_ai_get_model(personality);
     ai.use_neural_net = true;
-    ai.aggressiveness = (personality == ZERO_AI_APEX_PREDATOR) ? 1.05f :
-                        (personality == ZERO_AI_DRIFT_KING) ? 1.00f : 0.82f;
-    ai.preferred_lateral_offset = (personality == ZERO_AI_APEX_PREDATOR) ? 1.5f :
-                                  (personality == ZERO_AI_DRIFT_KING) ? -1.5f : 0.0f;
+    if (personality == ZERO_AI_APEX_PREDATOR) {
+        ai.aggressiveness = 1.06f;
+        ai.preferred_lateral_offset = -1.8f; // Inside apex-clipping route
+        ai.target_top_speed = 59.7f;         // 215 km/h
+    } else if (personality == ZERO_AI_DRIFT_KING) {
+        ai.aggressiveness = 1.00f;
+        ai.preferred_lateral_offset = 1.8f;  // Outside wide drift sweep route
+        ai.target_top_speed = 50.5f;         // 182 km/h
+    } else { // ZERO_AI_PRECISION_MASTER
+        ai.aggressiveness = 0.68f;
+        ai.preferred_lateral_offset = 0.0f;  // Center track geometric line
+        ai.target_top_speed = 53.3f;         // 192 km/h
+    }
     ai.current_lateral_offset = ai.preferred_lateral_offset;
     ai.lookahead_distance = 12.0f;
     ai.target_spline_node = 0;
@@ -300,11 +336,14 @@ ZeroAIController zero_ai_controller_create(uint32_t car_index, float aggressiven
     ai.aggressiveness = aggressiveness;
     ai.preferred_lateral_offset = preferred_offset;
     ai.current_lateral_offset = preferred_offset;
+    if (car_index == 1) ai.target_top_speed = 59.7f;
+    else if (car_index == 2) ai.target_top_speed = 53.3f;
+    else if (car_index == 3) ai.target_top_speed = 50.5f;
     return ai;
 }
 
 void zero_ai_controller_update(ZeroAIController *ai, ZeroRaceGame *game, float dt) {
-    if (!ai || !game || ai->car_index >= ZERO_RACE_CAR_COUNT || dt <= 0.0f) return;
+    if (!ai || !game || ai->car_index >= ZERO_RACE_CAR_COUNT || dt <= 0.0f || ai->is_disabled) return;
     init_spline_tables_once();
 
     ZeroVehicleEnhanced *car = &game->cars[ai->car_index];
@@ -344,28 +383,67 @@ void zero_ai_controller_update(ZeroAIController *ai, ZeroRaceGame *game, float d
         }
     }
 
-    float target_lateral_offset = ai->preferred_lateral_offset;
+    // Find nearest track segment first
+    int seg_idx = 0;
+    float seg_t = 0.0f;
+    float dist_sq = 0.0f;
+    zero_track_find_nearest_segment(car->position, &seg_idx, &seg_t, &dist_sq);
+
+    float base_offset = ai->preferred_lateral_offset;
+    if (game && game->driver_profile.has_data) {
+        ZeroCarPersonalityModifiers mods = { 1.0f, 0.0f, 1.0f, 0.0f };
+        if (ai->personality == ZERO_AI_APEX_PREDATOR) {
+            mods.speed_scale = 1.05f;
+            mods.offset_bias = -0.75f;
+            mods.aggression = 1.15f;
+        } else if (ai->personality == ZERO_AI_PRECISION_MASTER) {
+            mods.speed_scale = 0.99f;
+            mods.offset_bias = 0.0f;
+            mods.aggression = 0.95f;
+        } else if (ai->personality == ZERO_AI_DRIFT_KING) {
+            mods.speed_scale = 1.02f;
+            mods.offset_bias = 0.85f;
+            mods.aggression = 1.05f;
+            mods.drift_tendency = 1.0f;
+        }
+        float t_lat = 0.0f;
+        zero_driver_get_target(&game->driver_profile, seg_idx, &mods,
+                               &t_lat, NULL, NULL, NULL, NULL);
+        base_offset = t_lat;
+    }
+
+    float target_lateral_offset = base_offset;
     float closing_brake = 0.0f;
 
     if (opponent_in_cone) {
-        float delta_avoid = (obstacle_x <= 0.0f) ? 2.5f : -2.5f;
-        target_lateral_offset = ai->preferred_lateral_offset + delta_avoid;
-        if (target_lateral_offset < -5.5f) target_lateral_offset = -5.5f;
-        if (target_lateral_offset > 5.5f) target_lateral_offset = 5.5f;
-        ai->avoidance_timer = 1.2f;
+        float avoid_dist = (ai->personality == ZERO_AI_PRECISION_MASTER) ? 1.0f : 2.5f;
+        float delta_avoid = (obstacle_x <= 0.0f) ? avoid_dist : -avoid_dist;
+        target_lateral_offset = base_offset + delta_avoid;
+        float max_lat = (ai->personality == ZERO_AI_PRECISION_MASTER) ? 2.0f : 5.5f;
+        if (target_lateral_offset < -max_lat) target_lateral_offset = -max_lat;
+        if (target_lateral_offset > max_lat) target_lateral_offset = max_lat;
+        ai->avoidance_timer = (ai->personality == ZERO_AI_PRECISION_MASTER) ? 0.4f : 1.2f;
 
         float car_fwd_vel = vec3_dot(car->velocity, car_fwd);
-        if (obstacle_fwd_vel < car_fwd_vel && closest_z < 8.0f) {
-            float closing_ratio = (8.0f - closest_z) / 5.0f;
+        if (obstacle_fwd_vel < car_fwd_vel && closest_z < 5.0f) {
+            float closing_ratio = (5.0f - closest_z) / 3.5f;
             if (closing_ratio < 0.0f) closing_ratio = 0.0f;
             if (closing_ratio > 1.0f) closing_ratio = 1.0f;
-            closing_brake = closing_ratio * 0.85f;
+            float brake_scale = (ai->personality == ZERO_AI_APEX_PREDATOR) ? 0.20f :
+                                (ai->personality == ZERO_AI_DRIFT_KING) ? 0.35f : 0.60f;
+            closing_brake = closing_ratio * brake_scale;
+        }
+        if (closest_z < 12.0f && closest_z > 1.0f && fabsf(obstacle_x) < 2.5f) {
+            car->draft_factor = (12.0f - closest_z) / 11.0f;
+        } else {
+            car->draft_factor = 0.0f;
         }
     } else {
+        car->draft_factor = 0.0f;
         if (ai->avoidance_timer > 0.0f) {
             ai->avoidance_timer -= dt;
         } else {
-            target_lateral_offset = ai->preferred_lateral_offset;
+            target_lateral_offset = base_offset;
         }
     }
 
@@ -373,13 +451,12 @@ void zero_ai_controller_update(ZeroAIController *ai, ZeroRaceGame *game, float d
     ai->current_lateral_offset += (target_lateral_offset - ai->current_lateral_offset) * fminf(1.0f, dt * offset_blend_rate);
 
     // 2. Pure pursuit steering controller
-    int seg_idx = 0;
-    float seg_t = 0.0f;
-    float dist_sq = 0.0f;
-    zero_track_find_nearest_segment(car->position, &seg_idx, &seg_t, &dist_sq);
 
     float s_car = s_arc_lengths[seg_idx] + seg_t * s_segment_lengths[seg_idx];
-    float l_pursuit = 9.0f + 0.35f * v;
+    float cur_dist_val = sqrtf(dist_sq);
+    float l_pursuit = (ai->personality == ZERO_AI_PRECISION_MASTER) ?
+                      fmaxf(3.5f, (4.5f + 0.20f * v) - (cur_dist_val > 4.5f ? (cur_dist_val - 4.5f) * 0.8f : 0.0f)) :
+                      (8.0f + 0.32f * v);
     ai->lookahead_distance = l_pursuit;
 
     float s_aim = s_car + l_pursuit;
@@ -394,7 +471,8 @@ void zero_ai_controller_update(ZeroAIController *ai, ZeroRaceGame *game, float d
 
     float l_actual_sq = x_local * x_local + z_local * z_local;
     const float l_wb = 2.90f;
-    float delta_steer = atan2f(2.0f * x_local * l_wb, l_actual_sq);
+    float steer_gain = (ai->personality == ZERO_AI_PRECISION_MASTER) ? 1.8f : 1.0f;
+    float delta_steer = steer_gain * atan2f(2.0f * x_local * l_wb, l_actual_sq);
 
     const float delta_max = ZERO_DEG2RAD(28.0f);
     float raw_steer_input = delta_steer / delta_max;
@@ -402,8 +480,10 @@ void zero_ai_controller_update(ZeroAIController *ai, ZeroRaceGame *game, float d
     if (raw_steer_input > 1.0f) raw_steer_input = 1.0f;
 
     // 3. Anticipatory corner braking
-    const float a_brake = 8.5f;
-    float d_brake_lookahead = 20.0f + (v * v) / (2.0f * a_brake) + 1.0f * v;
+    float a_brake = (ai->personality == ZERO_AI_PRECISION_MASTER) ? 12.0f : 8.5f;
+    float d_brake_lookahead = (ai->personality == ZERO_AI_PRECISION_MASTER) ?
+                              (32.0f + (v * v) / (2.0f * a_brake) + 2.0f * v) :
+                              (20.0f + (v * v) / (2.0f * a_brake) + 1.0f * v);
     float v_min_allowable = 75.0f;
 
     int node_cursor = seg_idx;
@@ -421,6 +501,27 @@ void zero_ai_controller_update(ZeroAIController *ai, ZeroRaceGame *game, float d
 
     float v_local_target = zero_track_get_max_corner_speed(seg_idx, ai->aggressiveness);
     float v_desired = fminf(v_min_allowable, v_local_target);
+    if (ai->target_top_speed > 10.0f) {
+        v_desired = fminf(v_desired, ai->target_top_speed);
+    }
+
+    if (ai->personality == ZERO_AI_PRECISION_MASTER) {
+        if (cur_dist_val > 4.5f) {
+            float excess = cur_dist_val - 4.5f;
+            v_desired = fmaxf(8.0f, v_desired - excess * 3.5f);
+        }
+    }
+
+    if (game && ai->car_index > 0) {
+        float delta_dist = game->cars[0].track_progress_s - car->track_progress_s;
+        if (delta_dist > 30.0f) {
+            float catchup = fminf(0.10f, (delta_dist - 30.0f) * 0.0015f);
+            v_desired *= (1.0f + catchup);
+        } else if (delta_dist < -30.0f) {
+            float slack = fminf(0.06f, (-delta_dist - 30.0f) * 0.001f);
+            v_desired *= (1.0f - slack);
+        }
+    }
 
     float raw_throttle = 0.0f;
     float raw_brake = 0.0f;
@@ -447,7 +548,49 @@ void zero_ai_controller_update(ZeroAIController *ai, ZeroRaceGame *game, float d
     float brake_target = raw_brake;
     bool handbrake_target = false;
 
-    if (ai->use_neural_net && ai->nn_model) {
+    // 4. Deterministic Human-Taught Driver Telemetry Application (Averaged laps)
+    if (game && game->driver_profile.has_data) {
+        ZeroCarPersonalityModifiers mods = { 1.0f, 0.0f, 1.0f, 0.0f };
+        if (ai->personality == ZERO_AI_APEX_PREDATOR) {
+            mods.speed_scale = 1.05f;      // Apex Predator: 5% faster apex velocity
+            mods.offset_bias = -0.75f;     // Attacks inside kerb
+            mods.aggression = 1.15f;       // Late trail braking
+        } else if (ai->personality == ZERO_AI_PRECISION_MASTER) {
+            mods.speed_scale = 0.99f;      // Precision Master: ultra consistent, high traction
+            mods.offset_bias = 0.0f;       // Follows player's exact geometric line
+            mods.aggression = 0.95f;
+        } else if (ai->personality == ZERO_AI_DRIFT_KING) {
+            mods.speed_scale = 1.02f;      // Drift King: wide entry, power oversteer
+            mods.offset_bias = 0.85f;      // Wide line
+            mods.aggression = 1.05f;
+            mods.drift_tendency = 1.0f;
+
+            float corner_curvature = zero_track_get_spline_curvature(seg_idx);
+            if (v > 16.0f && (fabsf(raw_steer_input) > 0.25f || corner_curvature > 0.016f) &&
+                car->drift_angle < 12.0f) {
+                handbrake_target = true;
+            }
+        }
+
+        float t_lat = 0.0f, t_spd = 0.0f, t_thr = 0.0f, t_brk = 0.0f, t_str = 0.0f;
+        zero_driver_get_target(&game->driver_profile, seg_idx, &mods,
+                               &t_lat, &t_spd, &t_thr, &t_brk, &t_str);
+
+        float teach_blend = 0.90f;
+        throttle_target = (1.0f - teach_blend) * raw_throttle + teach_blend * t_thr;
+        brake_target    = (1.0f - teach_blend) * raw_brake    + teach_blend * t_brk;
+        steer_target    = (1.0f - teach_blend) * raw_steer_input + teach_blend * t_str;
+
+        if (v > t_spd * 1.08f) {
+            brake_target = fmaxf(brake_target, 0.35f);
+            throttle_target = 0.0f;
+        }
+
+        if (closing_brake > brake_target) {
+            brake_target = closing_brake;
+            throttle_target = 0.0f;
+        }
+    } else if (ai->use_neural_net && ai->nn_model) {
         float nn_steer = ai->last_nn_outputs[0];
         float nn_thr = ai->last_nn_outputs[1];
         float nn_brk = ai->last_nn_outputs[2];
@@ -472,9 +615,9 @@ void zero_ai_controller_update(ZeroAIController *ai, ZeroRaceGame *game, float d
             thr_blend = 0.75f;
             brk_blend = 0.65f;
         } else if (ai->personality == ZERO_AI_PRECISION_MASTER) {
-            steer_blend = 0.05f;
-            thr_blend = 0.50f;
-            brk_blend = 0.50f;
+            steer_blend = (current_dist > 6.0f) ? 0.0f : 0.03f;
+            thr_blend = (current_dist > 5.5f) ? 0.0f : 0.25f;
+            brk_blend = (current_dist > 5.5f) ? 0.0f : 0.25f;
         } else if (ai->personality == ZERO_AI_DRIFT_KING) {
             steer_blend = 0.35f;
             thr_blend = 0.75f;
@@ -494,6 +637,7 @@ void zero_ai_controller_update(ZeroAIController *ai, ZeroRaceGame *game, float d
         if (raw_brake > 0.0f) {
             throttle_target = 0.0f;
             brake_target = (1.0f - brk_blend) * raw_brake + brk_blend * net_nn_brk;
+            if (brake_target < raw_brake) brake_target = raw_brake;
             if (brake_target < 0.2f) brake_target = 0.2f;
         } else {
             brake_target = 0.0f;
@@ -511,7 +655,12 @@ void zero_ai_controller_update(ZeroAIController *ai, ZeroRaceGame *game, float d
         }
     }
 
-    ai->smooth_steer += (steer_target - ai->smooth_steer) * fminf(1.0f, dt * 14.0f);
+    if (brake_target > 0.1f) {
+        ai->smooth_throttle = 0.0f;
+    }
+
+    float steer_rate = (ai->personality == ZERO_AI_PRECISION_MASTER) ? 22.0f : 14.0f;
+    ai->smooth_steer += (steer_target - ai->smooth_steer) * fminf(1.0f, dt * steer_rate);
     ai->smooth_throttle += (throttle_target - ai->smooth_throttle) * fminf(1.0f, dt * 10.0f);
     ai->smooth_brake += (brake_target - ai->smooth_brake) * fminf(1.0f, dt * 14.0f);
 
@@ -633,7 +782,7 @@ void zero_race_game_resolve_car_collisions(ZeroRaceGame *game) {
 
             Vec3 diff = vec3_sub(carB->position, carA->position);
             float dist_sq = vec3_length_sq(diff);
-            if (dist_sq > 28.0f) continue; // Early-out bounding sphere check
+            if (dist_sq > 38.0f) continue; // Early-out bounding sphere check
 
             Vec3 normal;
             float depth = 0.0f;
@@ -738,6 +887,9 @@ void zero_race_game_resolve_car_collisions(ZeroRaceGame *game) {
                     ev->relative_speed = v_impact;
                     ev->is_severe = (v_impact > 7.5f || J > 9000.0f);
                 }
+
+                carA->speed_kmh = vec3_length(carA->velocity) * 3.6f;
+                carB->speed_kmh = vec3_length(carB->velocity) * 3.6f;
             }
         }
     }
@@ -748,11 +900,7 @@ void zero_race_game_resolve_car_collisions(ZeroRaceGame *game) {
 // -----------------------------------------------------------------------------
 
 static float default_track_ground_fn(float x, float z, Vec3 *out_normal) {
-    (void)x; (void)z;
-    if (out_normal) {
-        *out_normal = vec3(0.0f, 1.0f, 0.0f);
-    }
-    return 0.0f;
+    return zero_track_get_ground_height(x, z, out_normal);
 }
 
 ZeroRaceGame zero_race_game_create(void) {
@@ -770,10 +918,10 @@ ZeroRaceGame zero_race_game_create(void) {
 
     // Grid Positions along starting straight (heading +Z)
     Vec3 spawn_positions[ZERO_RACE_CAR_COUNT] = {
-        vec3(124.0f, 0.75f, 0.0f),    // Car 0: Player
-        vec3(126.2f, 0.75f, -8.0f),   // Car 1: AI 1 ("Apex Predator")
-        vec3(123.8f, 0.75f, -16.0f),  // Car 2: AI 2 ("Viper")
-        vec3(126.2f, 0.75f, -24.0f)   // Car 3: AI 3 ("Phantom")
+        vec3(124.0f, 0.55f, 0.0f),    // Car 0: Player
+        vec3(126.2f, 0.55f, -8.0f),   // Car 1: AI 1 ("Apex Predator")
+        vec3(123.8f, 0.55f, -16.0f),  // Car 2: AI 2 ("Viper")
+        vec3(126.2f, 0.55f, -24.0f)   // Car 3: AI 3 ("Phantom")
     };
 
     Quat spawn_rot = quat_identity();
@@ -795,6 +943,10 @@ ZeroRaceGame zero_race_game_create(void) {
     game.ai_controllers[0] = zero_ai_controller_create_nn(1, ZERO_AI_APEX_PREDATOR);
     game.ai_controllers[1] = zero_ai_controller_create_nn(2, ZERO_AI_PRECISION_MASTER);
     game.ai_controllers[2] = zero_ai_controller_create_nn(3, ZERO_AI_DRIFT_KING);
+
+    // Initialize & Load Human Driver Averaged Telemetry Profile
+    zero_driver_profile_load(&game.driver_profile, "assets/driver_telemetry.dat");
+    zero_live_recorder_init(&game.driver_recorder);
 
     return game;
 }
@@ -860,17 +1012,45 @@ void zero_race_game_step(ZeroRaceGame *game, float dt) {
         float new_progress = s_arc_lengths[seg_idx] + seg_t * s_segment_lengths[seg_idx];
         float old_progress = car->track_progress_s;
 
+        if (new_progress > 0.25f * s_total_circuit_length) car->quadrant_mask |= (1 << 0);
+        if (new_progress > 0.50f * s_total_circuit_length) car->quadrant_mask |= (1 << 1);
+        if (new_progress > 0.75f * s_total_circuit_length) car->quadrant_mask |= (1 << 2);
+
         // Lap completed when transitioning from end of track (> 70%) to start (< 30%)
         if (old_progress > 0.70f * s_total_circuit_length && new_progress < 0.30f * s_total_circuit_length) {
-            car->lap_count++;
-            if (car->current_lap_time > 0.0f) {
+            if ((car->quadrant_mask & 7) == 7 && car->current_lap_time >= 12.0f) {
+                car->lap_count++;
                 if (car->best_lap_time <= 0.0f || car->current_lap_time < car->best_lap_time) {
                     car->best_lap_time = car->current_lap_time;
                 }
+                car->current_lap_time = 0.0f;
+                car->quadrant_mask = 0;
+
+                // When player completes a lap: commit telemetry into moving average profile and save to disk
+                if (k == 0) {
+                    zero_live_recorder_commit_lap(&game->driver_recorder, &game->driver_profile);
+                    zero_driver_profile_save(&game->driver_profile, "assets/driver_telemetry.dat");
+                }
             }
-            car->current_lap_time = 0.0f;
         }
         car->track_progress_s = new_progress;
+
+        // Record real-time human player telemetry during the lap
+        if (k == 0 && game->race_started && !game->race_finished) {
+            float v_spd = vec3_length(car->velocity);
+            // Calculate lateral offset from track centerline
+            const float (*spline)[2] = zero_track_get_active_spline();
+            Vec3 seg_a = vec3(spline[seg_idx][0], 0.0f, spline[seg_idx][1]);
+            int next_s = (seg_idx + 1) % ZERO_TRACK_SPLINE_COUNT;
+            Vec3 seg_b = vec3(spline[next_s][0], 0.0f, spline[next_s][1]);
+            Vec3 ab = vec3_sub(seg_b, seg_a);
+            Vec3 n_lat = vec3_normalize(vec3(-ab.z, 0.0f, ab.x));
+            Vec3 to_car = vec3_sub(car->position, seg_a);
+            float lat_off = vec3_dot(to_car, n_lat);
+
+            zero_live_recorder_record(&game->driver_recorder, seg_idx, lat_off, v_spd,
+                                      car->throttle_input, car->brake_input, car->steer_input);
+        }
     }
 
     // 5. Update rankings

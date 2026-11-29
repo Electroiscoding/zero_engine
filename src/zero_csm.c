@@ -214,9 +214,12 @@ void zero_csm_bind_cascade_fbo(const ZeroCSM *csm, uint32_t cascade_index) {
     zgl.glBindFramebuffer(GL_FRAMEBUFFER, csm->fbos[cascade_index]);
     glViewport(0, 0, (GLsizei)csm->config.resolution, (GLsizei)csm->config.resolution);
     glClear(GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(2.0f, 4.0f);
 }
 
 void zero_csm_unbind_fbo(uint32_t screen_width, uint32_t screen_height) {
+    glDisable(GL_POLYGON_OFFSET_FILL);
     if (!zgl.glBindFramebuffer) return;
     zgl.glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, (GLsizei)screen_width, (GLsizei)screen_height);
@@ -239,9 +242,11 @@ void zero_csm_set_shader_uniforms(const ZeroCSM *csm, ZeroShader *shader, uint32
     zero_shader_set_mat4(shader, "u_light_view_proj[0]", csm->light_view_proj[0]);
     zero_shader_set_mat4(shader, "u_light_view_proj[1]", csm->light_view_proj[1]);
     zero_shader_set_mat4(shader, "u_light_view_proj[2]", csm->light_view_proj[2]);
+    zero_shader_set_mat4(shader, "u_light_view_proj[3]", csm->light_view_proj[3]);
     zero_shader_set_mat4(shader, "u_light_view_proj_0", csm->light_view_proj[0]);
     zero_shader_set_mat4(shader, "u_light_view_proj_1", csm->light_view_proj[1]);
     zero_shader_set_mat4(shader, "u_light_view_proj_2", csm->light_view_proj[2]);
+    zero_shader_set_mat4(shader, "u_light_view_proj_3", csm->light_view_proj[3]);
 
     if (zgl.glUniform1fv && zgl.glGetUniformLocation) {
         GLint loc = zgl.glGetUniformLocation(shader->program_id, "u_cascade_splits");
@@ -252,9 +257,11 @@ void zero_csm_set_shader_uniforms(const ZeroCSM *csm, ZeroShader *shader, uint32
     zero_shader_set_float(shader, "u_cascade_splits[0]", csm->split_depths[0]);
     zero_shader_set_float(shader, "u_cascade_splits[1]", csm->split_depths[1]);
     zero_shader_set_float(shader, "u_cascade_splits[2]", csm->split_depths[2]);
+    zero_shader_set_float(shader, "u_cascade_splits[3]", csm->split_depths[3]);
     zero_shader_set_float(shader, "u_cascade_split_0", csm->split_depths[0]);
     zero_shader_set_float(shader, "u_cascade_split_1", csm->split_depths[1]);
     zero_shader_set_float(shader, "u_cascade_split_2", csm->split_depths[2]);
+    zero_shader_set_float(shader, "u_cascade_split_3", csm->split_depths[3]);
 
     if (zgl.glUniform1i && zgl.glGetUniformLocation) {
         GLint s0 = zgl.glGetUniformLocation(shader->program_id, "u_shadow_map[0]");
@@ -263,6 +270,8 @@ void zero_csm_set_shader_uniforms(const ZeroCSM *csm, ZeroShader *shader, uint32
         if (s1 >= 0) zgl.glUniform1i(s1, (GLint)(start_texture_slot + 1));
         GLint s2 = zgl.glGetUniformLocation(shader->program_id, "u_shadow_map[2]");
         if (s2 >= 0) zgl.glUniform1i(s2, (GLint)(start_texture_slot + 2));
+        GLint s3 = zgl.glGetUniformLocation(shader->program_id, "u_shadow_map[3]");
+        if (s3 >= 0) zgl.glUniform1i(s3, (GLint)(start_texture_slot + 3));
 
         GLint s0_alt = zgl.glGetUniformLocation(shader->program_id, "u_shadow_map_0");
         if (s0_alt >= 0) zgl.glUniform1i(s0_alt, (GLint)(start_texture_slot + 0));
@@ -270,6 +279,8 @@ void zero_csm_set_shader_uniforms(const ZeroCSM *csm, ZeroShader *shader, uint32
         if (s1_alt >= 0) zgl.glUniform1i(s1_alt, (GLint)(start_texture_slot + 1));
         GLint s2_alt = zgl.glGetUniformLocation(shader->program_id, "u_shadow_map_2");
         if (s2_alt >= 0) zgl.glUniform1i(s2_alt, (GLint)(start_texture_slot + 2));
+        GLint s3_alt = zgl.glGetUniformLocation(shader->program_id, "u_shadow_map_3");
+        if (s3_alt >= 0) zgl.glUniform1i(s3_alt, (GLint)(start_texture_slot + 3));
     }
 
     zero_shader_set_vec3(shader, "u_light_dir", csm->light_dir);

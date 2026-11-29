@@ -52,6 +52,7 @@ int main(void) {
 
     /* 3. Test Observation Extraction Vector */
     ZeroRaceGame game = zero_race_game_create();
+    game.driver_profile.has_data = false;
     float obs[ZERO_NN_INPUT_DIM];
     memset(obs, 0, sizeof(obs));
 

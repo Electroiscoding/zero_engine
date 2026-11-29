@@ -94,6 +94,23 @@ static ZERO_FORCE_INLINE Vec3 vec3_normalize(Vec3 v) {
     return vec3(0.0f, 0.0f, 0.0f);
 }
 
+static ZERO_FORCE_INLINE Vec3 vec3_lerp(Vec3 a, Vec3 b, float t) {
+    return vec3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
+}
+
+static ZERO_FORCE_INLINE Vec3 vec3_reflect(Vec3 v, Vec3 n) {
+    return vec3_sub(v, vec3_scale(n, 2.0f * vec3_dot(v, n)));
+}
+
+static ZERO_FORCE_INLINE Vec3 vec3_clamp_length(Vec3 v, float max_len) {
+    float len_sq = vec3_length_sq(v);
+    if (len_sq > max_len * max_len && len_sq > 1e-8f) {
+        float scale = max_len / sqrtf(len_sq);
+        return vec3_scale(v, scale);
+    }
+    return v;
+}
+
 static ZERO_FORCE_INLINE Mat4 mat4_identity(void) {
     Mat4 res = {{
         1.0f, 0.0f, 0.0f, 0.0f,
@@ -106,16 +123,37 @@ static ZERO_FORCE_INLINE Mat4 mat4_identity(void) {
 
 static ZERO_FORCE_INLINE Mat4 mat4_mul(Mat4 a, Mat4 b) {
     Mat4 res;
-#ifdef ZERO_SIMD_SSE
-    for (int i = 0; i < 4; ++i) {
-        __m128 a_col = _mm_loadu_ps(&a.m[i * 4]);
-        __m128 b_r0 = _mm_set1_ps(b.m[0]);
-        __m128 b_r1 = _mm_set1_ps(b.m[1]);
-        __m128 b_r2 = _mm_set1_ps(b.m[2]);
-        __m128 b_r3 = _mm_set1_ps(b.m[3]);
-        (void)a_col; (void)b_r0; (void)b_r1; (void)b_r2; (void)b_r3;
+#if defined(__AVX2__) && defined(__FMA__)
+    __m128 a0 = _mm_loadu_ps(&a.m[0]);
+    __m128 a1 = _mm_loadu_ps(&a.m[4]);
+    __m128 a2 = _mm_loadu_ps(&a.m[8]);
+    __m128 a3 = _mm_loadu_ps(&a.m[12]);
+    for (int c = 0; c < 4; ++c) {
+        __m128 b0 = _mm_set1_ps(b.m[c * 4 + 0]);
+        __m128 b1 = _mm_set1_ps(b.m[c * 4 + 1]);
+        __m128 b2 = _mm_set1_ps(b.m[c * 4 + 2]);
+        __m128 b3 = _mm_set1_ps(b.m[c * 4 + 3]);
+        __m128 col = _mm_mul_ps(a0, b0);
+        col = _mm_fmadd_ps(a1, b1, col);
+        col = _mm_fmadd_ps(a2, b2, col);
+        col = _mm_fmadd_ps(a3, b3, col);
+        _mm_storeu_ps(&res.m[c * 4], col);
     }
-#endif
+#elif defined(ZERO_SIMD_SSE)
+    __m128 a0 = _mm_loadu_ps(&a.m[0]);
+    __m128 a1 = _mm_loadu_ps(&a.m[4]);
+    __m128 a2 = _mm_loadu_ps(&a.m[8]);
+    __m128 a3 = _mm_loadu_ps(&a.m[12]);
+    for (int c = 0; c < 4; ++c) {
+        __m128 b0 = _mm_set1_ps(b.m[c * 4 + 0]);
+        __m128 b1 = _mm_set1_ps(b.m[c * 4 + 1]);
+        __m128 b2 = _mm_set1_ps(b.m[c * 4 + 2]);
+        __m128 b3 = _mm_set1_ps(b.m[c * 4 + 3]);
+        __m128 col = _mm_add_ps(_mm_add_ps(_mm_mul_ps(a0, b0), _mm_mul_ps(a1, b1)),
+                                _mm_add_ps(_mm_mul_ps(a2, b2), _mm_mul_ps(a3, b3)));
+        _mm_storeu_ps(&res.m[c * 4], col);
+    }
+#else
     for (int c = 0; c < 4; ++c) {
         for (int r = 0; r < 4; ++r) {
             res.m[c * 4 + r] = 
@@ -125,6 +163,16 @@ static ZERO_FORCE_INLINE Mat4 mat4_mul(Mat4 a, Mat4 b) {
                 a.m[3 * 4 + r] * b.m[c * 4 + 3];
         }
     }
+#endif
+    return res;
+}
+
+static ZERO_FORCE_INLINE Vec4 mat4_mul_vec4(Mat4 m, Vec4 v) {
+    Vec4 res;
+    res.x = m.m[0] * v.x + m.m[4] * v.y + m.m[8] * v.z + m.m[12] * v.w;
+    res.y = m.m[1] * v.x + m.m[5] * v.y + m.m[9] * v.z + m.m[13] * v.w;
+    res.z = m.m[2] * v.x + m.m[6] * v.y + m.m[10] * v.z + m.m[14] * v.w;
+    res.w = m.m[3] * v.x + m.m[7] * v.y + m.m[11] * v.z + m.m[15] * v.w;
     return res;
 }
 
@@ -282,6 +330,13 @@ static ZERO_FORCE_INLINE Quat quat_mul(Quat a, Quat b) {
 static ZERO_FORCE_INLINE Quat quat_conjugate(Quat q) {
     Quat res = {-q.x, -q.y, -q.z, q.w};
     return res;
+}
+
+static ZERO_FORCE_INLINE Vec3 quat_rotate_vec3(Quat q, Vec3 v) {
+    Vec3 q_vec = {q.x, q.y, q.z};
+    Vec3 uv = vec3_cross(q_vec, v);
+    Vec3 uuv = vec3_cross(q_vec, uv);
+    return vec3_add(v, vec3_scale(vec3_add(vec3_scale(uv, q.w), uuv), 2.0f));
 }
 
 static ZERO_FORCE_INLINE float quat_dot(Quat a, Quat b) {

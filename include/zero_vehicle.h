@@ -23,6 +23,8 @@ typedef struct ZeroWheel {
     bool is_drive;
     float rotation_angle;
     float angular_velocity;
+    float kappa_filtered;
+    float alpha_filtered;
 } ZeroWheel;
 
 typedef struct ZeroVehicle {

@@ -21,6 +21,7 @@ typedef struct ZeroRaceCamera {
     /* Spring-damper dynamic state */
     Vec3 current_pos;
     Vec3 current_velocity;
+    Vec3 position_accel;
     Vec3 current_target;
     Vec3 current_target_vel;
 

@@ -116,6 +116,15 @@ void zero_shader_set_float(ZeroShader *shader, const char *name, float val) {
     }
 }
 
+void zero_shader_set_int(ZeroShader *shader, const char *name, int val) {
+    if (shader && shader->is_valid && zgl.glGetUniformLocation && zgl.glUniform1i) {
+        GLint loc = zgl.glGetUniformLocation(shader->program_id, name);
+        if (loc >= 0) {
+            zgl.glUniform1i(loc, val);
+        }
+    }
+}
+
 const char *zero_shader_default_vert(void) {
     return 
         "#version 330 core\n"

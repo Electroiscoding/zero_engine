@@ -59,14 +59,7 @@ Mat4 zero_camera_get_projection(const ZeroCamera *cam) {
     return mat4_perspective(cam->fov, cam->aspect, cam->near_z, cam->far_z);
 }
 
-static Vec4 mat4_mul_vec4(Mat4 m, Vec4 v) {
-    Vec4 res;
-    res.x = m.m[0] * v.x + m.m[4] * v.y + m.m[8]  * v.z + m.m[12] * v.w;
-    res.y = m.m[1] * v.x + m.m[5] * v.y + m.m[9]  * v.z + m.m[13] * v.w;
-    res.z = m.m[2] * v.x + m.m[6] * v.y + m.m[10] * v.z + m.m[14] * v.w;
-    res.w = m.m[3] * v.x + m.m[7] * v.y + m.m[11] * v.z + m.m[15] * v.w;
-    return res;
-}
+
 
 ZeroRay zero_camera_screen_to_ray(const ZeroCamera *cam, float screen_x, float screen_y, float width, float height) {
     ZeroRay ray = {vec3(0, 0, 0), vec3(0, 0, -1)};

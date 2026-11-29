@@ -37,7 +37,9 @@ static const char *ui_frag_src(void) {
         "out vec4 frag_color;\n"
         "void main() {\n"
         "    if (v_mode > 0.5) {\n"
-        "        float a = texture(u_font, v_uv).r;\n"
+        "        float val = texture(u_font, v_uv).r;\n"
+        "        float fw = fwidth(val);\n"
+        "        float a = (fw > 0.001) ? smoothstep(0.40 - fw, 0.40 + fw, val) : val;\n"
         "        frag_color = vec4(v_color.rgb, v_color.a * a);\n"
         "    } else {\n"
         "        frag_color = v_color;\n"
@@ -98,9 +100,9 @@ bool zero_ui_init(ZeroUI *ui) {
     glGenTextures(1, &ui->font_tex);
     glBindTexture(GL_TEXTURE_2D, ui->font_tex);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RED, 128, 128, 0, GL_RED, GL_UNSIGNED_BYTE, zero_font_atlas);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RED, ZERO_FONT_ATLAS_WIDTH, ZERO_FONT_ATLAS_HEIGHT, 0, GL_RED, GL_UNSIGNED_BYTE, zero_font_atlas);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -199,33 +201,45 @@ void zero_ui_draw_text(ZeroUI *ui, float x, float y, const char *text, Vec4 colo
     if (!ui || !text || scale <= 0.0f) return;
     float cur_x = floorf(x);
     float cur_y = floorf(y);
-    float char_adv = floorf(7.0f * scale);
-    float glyph_w = floorf(8.0f * scale);
-    float glyph_h = floorf(16.0f * scale);
+    float font_norm = scale * 0.45f;
+    float glyph_w = floorf((float)ZERO_FONT_CELL_WIDTH * font_norm);
+    float glyph_h = floorf((float)ZERO_FONT_CELL_HEIGHT * font_norm);
 
     for (const char *p = text; *p; ++p) {
         char c = *p;
         if (c == '\n') {
             cur_x = floorf(x);
-            cur_y += glyph_h;
+            cur_y += glyph_h * 0.85f;
             continue;
         }
         if ((unsigned char)c < 32 || (unsigned char)c > 126) {
-            c = ' ';
+            cur_x += floorf(14.0f * font_norm);
+            continue;
         }
         uint32_t idx = (uint32_t)((unsigned char)c - 32);
+        float char_adv = floorf((float)zero_font_advances[idx] * font_norm + 1.0f);
+
+        if (c == ' ') {
+            cur_x += char_adv;
+            continue;
+        }
+
         uint32_t col = idx % 16;
         uint32_t row = idx / 16;
 
-        float u0 = (float)(col * 8) / 128.0f;
-        float v0 = (float)(row * 16) / 128.0f;
-        float u1 = (float)((col + 1) * 8) / 128.0f;
-        float v1 = (float)((row + 1) * 16) / 128.0f;
+        float u0 = (float)(col * ZERO_FONT_CELL_WIDTH) / (float)ZERO_FONT_ATLAS_WIDTH;
+        float v0 = (float)(row * ZERO_FONT_CELL_HEIGHT) / (float)ZERO_FONT_ATLAS_HEIGHT;
+        float u1 = (float)((col + 1) * ZERO_FONT_CELL_WIDTH) / (float)ZERO_FONT_ATLAS_WIDTH;
+        float v1 = (float)((row + 1) * ZERO_FONT_CELL_HEIGHT) / (float)ZERO_FONT_ATLAS_HEIGHT;
 
-        Vec2 p0 = vec2(cur_x, cur_y);
-        Vec2 p1 = vec2(cur_x + glyph_w, cur_y);
-        Vec2 p2 = vec2(cur_x + glyph_w, cur_y + glyph_h);
-        Vec2 p3 = vec2(cur_x, cur_y + glyph_h);
+        // Draw quad centered horizontally relative to cell width offset
+        float cell_offset_x = floorf(((float)ZERO_FONT_CELL_WIDTH * font_norm - char_adv) * 0.5f);
+        float draw_x = cur_x - cell_offset_x;
+
+        Vec2 p0 = vec2(draw_x, cur_y);
+        Vec2 p1 = vec2(draw_x + glyph_w, cur_y);
+        Vec2 p2 = vec2(draw_x + glyph_w, cur_y + glyph_h);
+        Vec2 p3 = vec2(draw_x, cur_y + glyph_h);
 
         Vec2 uv0 = vec2(u0, v0);
         Vec2 uv1 = vec2(u1, v0);

@@ -97,6 +97,8 @@ typedef struct ZeroAIController {
     float last_observations[ZERO_NN_INPUT_DIM]; // Live 16-D feature observations
     float last_nn_outputs[ZERO_NN_OUTPUT_DIM];   // Output predictions [steer, throttle, brake]
     bool use_neural_net;            // Toggle neural network inference
+    float target_top_speed;         // Dedicated top cruising speed limit (m/s)
+    bool is_disabled;               // Network-controlled or manual override (disables AI steering/throttle)
 } ZeroAIController;
 
 #define ZERO_MAX_COLLISION_EVENTS 16
@@ -111,6 +113,8 @@ typedef struct ZeroCollisionEvent {
     bool is_severe;
 } ZeroCollisionEvent;
 
+#include "zero_driver_teach.h"
+
 typedef struct ZeroRaceGame {
     ZeroVehicleEnhanced cars[ZERO_RACE_CAR_COUNT]; // Car 0 = Player, Cars 1-3 = AI
     ZeroAIController ai_controllers[3];            // AI logic for Cars 1, 2, 3
@@ -122,6 +126,8 @@ typedef struct ZeroRaceGame {
     uint32_t winning_car_index;
     ZeroCollisionEvent collision_events[ZERO_MAX_COLLISION_EVENTS];
     int collision_event_count;
+    ZeroDriverProfile driver_profile;             // Cumulative averaged driver telemetry
+    ZeroLiveLapRecorder driver_recorder;          // Current lap real-time telemetry recorder
 } ZeroRaceGame;
 
 // Core Function Prototypes
@@ -133,6 +139,9 @@ void zero_ai_extract_observations(const ZeroVehicleEnhanced *car, const ZeroRace
 float zero_track_get_spline_curvature(int node_idx);
 float zero_track_get_max_corner_speed(int node_idx, float aggressiveness);
 void zero_track_find_nearest_segment(Vec3 pos, int *out_node_idx, float *out_t, float *out_dist_sq);
+void zero_track_set_active_track(int track_idx);
+int zero_track_get_active_track(void);
+const float (*zero_track_get_active_spline(void))[2];
 
 ZeroRaceGame zero_race_game_create(void);
 void zero_race_game_step(ZeroRaceGame *game, float dt);

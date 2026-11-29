@@ -31,12 +31,28 @@ float zero_vehicle_compute_engine_torque(float rpm) {
     if (rpm < 0.0f) rpm = 0.0f;
     if (rpm >= ZERO_ENGINE_REDLINE_RPM) return 0.0f;
 
-    float effective_rpm = (rpm < ZERO_ENGINE_IDLE_RPM) ? ZERO_ENGINE_IDLE_RPM : rpm;
-    float x = (effective_rpm - ZERO_ENGINE_PEAK_RPM) / 3500.0f;
-    float curve = 1.0f - 0.70f * (x * x);
-    if (curve < 0.25f) curve = 0.25f;
+    static const float rpm_pts[7]  = {1000.0f, 2000.0f, 3000.0f, 4000.0f, 5000.0f, 6500.0f, 7500.0f};
+    static const float torq_pts[7] = { 240.0f,  380.0f,  455.0f,  520.0f,  510.0f,  445.0f,    0.0f};
 
-    return ZERO_ENGINE_PEAK_TORQUE * curve;
+    if (rpm <= rpm_pts[0]) return torq_pts[0];
+    if (rpm >= rpm_pts[6]) return 0.0f;
+
+    int i = 0;
+    while (i < 5 && rpm > rpm_pts[i + 1]) ++i;
+
+    float t = (rpm - rpm_pts[i]) / (rpm_pts[i + 1] - rpm_pts[i]);
+    float m0 = (i > 0)
+        ? 0.5f * (torq_pts[i + 1] - torq_pts[i - 1])
+        : (torq_pts[i + 1] - torq_pts[i]);
+    float m1 = (i < 5)
+        ? 0.5f * (torq_pts[i + 2] - torq_pts[i])
+        : (torq_pts[i + 1] - torq_pts[i]);
+    float t2 = t * t, t3 = t2 * t;
+    float torque = (2.0f * t3 - 3.0f * t2 + 1.0f) * torq_pts[i]
+                 + (t3 - 2.0f * t2 + t) * m0
+                 + (-2.0f * t3 + 3.0f * t2) * torq_pts[i + 1]
+                 + (t3 - t2) * m1;
+    return fmaxf(0.0f, torque);
 }
 
 void zero_vehicle_update_transmission(ZeroVehicleEnhanced *car, float dt) {
@@ -63,8 +79,9 @@ void zero_vehicle_update_transmission(ZeroVehicleEnhanced *car, float dt) {
 
     bool is_stopped = (car->speed_kmh < 2.0f);
     bool brake_held = (car->brake_input > 0.30f);
+    bool throttle_idle = (car->throttle_input < 0.05f);
 
-    if (is_stopped && brake_held && !trans->is_shifting && trans->shift_lockout_timer <= 0.0f) {
+    if (is_stopped && brake_held && throttle_idle && !trans->is_shifting && trans->shift_lockout_timer <= 0.0f) {
         if (trans->current_gear >= ZERO_GEAR_1) {
             trans->reverse_requested = true;
             trans->target_gear = ZERO_GEAR_REVERSE;
@@ -83,42 +100,60 @@ void zero_vehicle_update_transmission(ZeroVehicleEnhanced *car, float dt) {
     }
 
     if (!trans->is_shifting && trans->shift_lockout_timer <= 0.0f && trans->current_gear >= ZERO_GEAR_1) {
-        if (car->throttle_input > 0.85f && car->engine_rpm < 4500.0f && trans->current_gear > ZERO_GEAR_1) {
+        if (car->throttle_input > 0.85f && car->engine_rpm < 4200.0f && trans->current_gear > ZERO_GEAR_1) {
             trans->target_gear = (ZeroGear)(trans->current_gear - 1);
             trans->is_shifting = true;
             trans->shift_timer = ZERO_TRANS_SHIFT_TIME;
             trans->shift_lockout_timer = ZERO_TRANS_LOCKOUT_TIME;
-            trans->torque_cut_factor = ZERO_TRANS_TORQUE_CUT;
-        } else if (car->engine_rpm > 6200.0f && trans->current_gear < ZERO_GEAR_6) {
+            trans->torque_cut_factor = 0.20f;
+        } else if (car->engine_rpm > 6400.0f && trans->current_gear < ZERO_GEAR_6) {
             trans->target_gear = (ZeroGear)(trans->current_gear + 1);
             trans->is_shifting = true;
             trans->shift_timer = ZERO_TRANS_SHIFT_TIME;
             trans->shift_lockout_timer = ZERO_TRANS_LOCKOUT_TIME;
-            trans->torque_cut_factor = ZERO_TRANS_TORQUE_CUT;
-        } else if (car->engine_rpm < 2800.0f && trans->current_gear > ZERO_GEAR_1) {
+            trans->torque_cut_factor = 0.20f;
+        } else if (car->engine_rpm < 2600.0f && trans->current_gear > ZERO_GEAR_1) {
             trans->target_gear = (ZeroGear)(trans->current_gear - 1);
             trans->is_shifting = true;
             trans->shift_timer = ZERO_TRANS_SHIFT_TIME;
             trans->shift_lockout_timer = ZERO_TRANS_LOCKOUT_TIME;
-            trans->torque_cut_factor = ZERO_TRANS_TORQUE_CUT;
+            trans->torque_cut_factor = 0.20f;
         }
     }
 
     Mat4 rot_mat = quat_to_mat4(car->orientation);
     Vec3 fwd = vec3(rot_mat.m[8], rot_mat.m[9], rot_mat.m[10]);
     float v_long = vec3_dot(car->velocity, fwd);
-    float gear_ratio = zero_transmission_get_gear_ratio(trans, trans->current_gear);
+    float gear_ratio = zero_transmission_get_gear_ratio(trans, trans->is_shifting ? trans->target_gear : trans->current_gear);
     float wheel_rpm = (fabsf(v_long) / ZERO_TIRE_RADIUS) * (60.0f / (2.0f * ZERO_PI));
     float trans_rpm = wheel_rpm * fabsf(gear_ratio) * trans->final_drive_ratio;
-    float stall_rpm = ZERO_ENGINE_IDLE_RPM + car->throttle_input * 1800.0f;
+    float stall_rpm = ZERO_ENGINE_IDLE_RPM + car->throttle_input * 1600.0f;
     float target_rpm = fminf(ZERO_ENGINE_REDLINE_RPM, fmaxf(stall_rpm, trans_rpm));
-    float rpm_smooth = fminf(1.0f, dt * 18.0f);
+
+    // Staccato Rev-Limiter Bounce at Redline (prevents flat RPM clamping)
+    if (trans_rpm >= (ZERO_ENGINE_REDLINE_RPM - 40.0f)) {
+        float bounce = sinf(car->speed_kmh * 25.0f + dt * 200.0f) * 160.0f;
+        target_rpm = ZERO_ENGINE_REDLINE_RPM - 100.0f + bounce;
+    }
+
+    // Faster RPM response on shift rev drops
+    float rpm_smooth = trans->is_shifting ? fminf(1.0f, dt * 28.0f) : fminf(1.0f, dt * 18.0f);
     car->engine_rpm += (target_rpm - car->engine_rpm) * rpm_smooth;
     if (car->engine_rpm < ZERO_ENGINE_IDLE_RPM) car->engine_rpm = ZERO_ENGINE_IDLE_RPM;
     if (car->engine_rpm > ZERO_ENGINE_REDLINE_RPM) car->engine_rpm = ZERO_ENGINE_REDLINE_RPM;
 
-    car->engine_torque = zero_vehicle_compute_engine_torque(car->engine_rpm) * car->throttle_input;
+    float base_torque = zero_vehicle_compute_engine_torque(car->engine_rpm) * car->throttle_input;
+    if (car->engine_rpm >= (ZERO_ENGINE_REDLINE_RPM - 60.0f)) {
+        base_torque *= 0.10f; // Fuel cut on rev limiter
+    }
+    car->engine_torque = base_torque;
     car->drive_wheel_torque = car->engine_torque * gear_ratio * trans->final_drive_ratio * trans->torque_cut_factor;
+
+    // Ramanujan Overdrive (Nitro Rocket Boost): instant electric torque surge
+    if (car->is_boosting && car->nitro_meter > 0.0f) {
+        float surge = car->is_shockwave ? 1250.0f : 750.0f;
+        car->drive_wheel_torque += surge;
+    }
 }
 
 void zero_vehicle_apply_brush_tire_friction(
@@ -148,10 +183,29 @@ void zero_vehicle_apply_brush_tire_friction(
 
     float drive_torque = 0.0f;
     if (w->is_drive) {
-        drive_torque = car->drive_wheel_torque * 0.5f;
+        float omega_diff = car->wheels[2].angular_velocity - car->wheels[3].angular_velocity;
+        float lsd_preload = car->config.drivetrain.lsd_preload_nm > 0.0f ? car->config.drivetrain.lsd_preload_nm : 120.0f;
+        float lsd_power = car->config.drivetrain.lsd_power_bias > 0.0f ? car->config.drivetrain.lsd_power_bias : 0.55f;
+        float lsd_coast = car->config.drivetrain.lsd_coast_bias > 0.0f ? car->config.drivetrain.lsd_coast_bias : 0.30f;
+        bool accel = (car->drive_wheel_torque > 0.0f);
+        float lock_bias = accel ? lsd_power : lsd_coast;
+
+        float torque_xfer = fminf(
+            fabsf(omega_diff) * lock_bias * ZERO_WHEEL_INERTIA * 2.0f,
+            lsd_preload + fabsf(car->drive_wheel_torque) * lock_bias * 0.5f
+        );
+        float sign_xfer = (w == &car->wheels[2]) ? ((omega_diff > 0.0f) ? -1.0f : 1.0f)
+                                                  : ((omega_diff > 0.0f) ? 1.0f : -1.0f);
+        drive_torque = car->drive_wheel_torque * 0.5f + sign_xfer * torque_xfer * 0.5f;
+        if (car->drive_wheel_torque > 0.0f && drive_torque < 0.0f) drive_torque = 0.0f;
     }
 
-    float brake_torque = car->brake_input * (w->is_front ? 3200.0f : 2000.0f);
+    float brake_torque = 0.0f;
+    if (car->transmission.current_gear == ZERO_GEAR_REVERSE && car->throttle_input > 0.05f) {
+        brake_torque = 0.0f; // Allow reverse engine torque to back up freely
+    } else {
+        brake_torque = car->brake_input * (w->is_front ? 3200.0f : 2000.0f);
+    }
     bool rear_handbrake = (car->handbrake && !w->is_front);
     if (rear_handbrake) {
         brake_torque += 8000.0f;
@@ -178,32 +232,68 @@ void zero_vehicle_apply_brush_tire_friction(
     if (tan_alpha > 11.43f) tan_alpha = 11.43f;
     if (tan_alpha < -11.43f) tan_alpha = -11.43f;
 
-    float c_kappa = ZERO_TIRE_LONG_STIFFNESS;
-    float c_alpha = w->is_front ? ZERO_TIRE_LAT_STIFF_FRONT : ZERO_TIRE_LAT_STIFF_REAR;
-    float mu = rear_handbrake ? ZERO_TIRE_MU_KINETIC : ZERO_TIRE_MU_STATIC;
+    float rl = w->is_front ? 0.25f : 0.35f;
+    float relaxation_speed = fmaxf(fabsf(v_long), 0.5f);
+    float dkappa = (kappa - w->kappa_filtered) / (rl / relaxation_speed);
+    w->kappa_filtered += dkappa * sub_dt;
+    if (w->kappa_filtered > 1.0f) w->kappa_filtered = 1.0f;
+    if (w->kappa_filtered < -1.0f) w->kappa_filtered = -1.0f;
 
-    float phi_x = c_kappa * kappa;
-    float phi_y = c_alpha * tan_alpha;
-    float phi = sqrtf(phi_x * phi_x + phi_y * phi_y);
-    float mu_fz = mu * normal_force;
-    if (mu_fz < 1.0f) mu_fz = 1.0f;
+    float dalpha = (tan_alpha - w->alpha_filtered) / (rl / relaxation_speed);
+    w->alpha_filtered += dalpha * sub_dt;
+    if (w->alpha_filtered > 11.43f) w->alpha_filtered = 11.43f;
+    if (w->alpha_filtered < -11.43f) w->alpha_filtered = -11.43f;
 
-    float sigma = phi / mu_fz;
-
-    float f_total = 0.0f;
-    if (sigma < 3.0f) {
-        float s2 = sigma * sigma;
-        float s3 = s2 * sigma;
-        f_total = mu_fz * (sigma - (1.0f / 3.0f) * s2 + (1.0f / 27.0f) * s3);
-    } else {
-        f_total = mu_fz;
+    if (rear_handbrake) {
+        w->kappa_filtered = (fabsf(v_long) > 0.1f) ? ((v_long > 0.0f) ? -1.0f : 1.0f) : -1.0f;
+        w->alpha_filtered = tan_alpha;
     }
 
-    float fx = 0.0f;
-    float fy = 0.0f;
-    if (phi > 1e-4f) {
-        fx = f_total * (phi_x / phi);
-        fy = f_total * (phi_y / phi);
+    float c_kappa = car->config.tire.long_stiffness_c_kappa > 0.0f ? car->config.tire.long_stiffness_c_kappa : ZERO_TIRE_LONG_STIFFNESS;
+    float c_alpha = w->is_front ?
+        (car->config.tire.lat_stiffness_front > 0.0f ? car->config.tire.lat_stiffness_front : ZERO_TIRE_LAT_STIFF_FRONT) :
+        (car->config.tire.lat_stiffness_rear > 0.0f ? car->config.tire.lat_stiffness_rear : ZERO_TIRE_LAT_STIFF_REAR);
+    float mu_base = rear_handbrake ?
+        (car->config.tire.mu_kinetic > 0.0f ? car->config.tire.mu_kinetic : ZERO_TIRE_MU_KINETIC) :
+        (car->config.tire.mu_static > 0.0f ? car->config.tire.mu_static : ZERO_TIRE_MU_STATIC);
+
+    float load_rate = car->config.tire.load_sensitivity_rate > 0.0f ? car->config.tire.load_sensitivity_rate : 0.024f;
+    float load_factor = 1.0f - load_rate * (normal_force / 1000.0f);
+    if (load_factor < 0.65f) load_factor = 0.65f;
+    if (load_factor > 1.15f) load_factor = 1.15f;
+    float mu = mu_base * load_factor;
+
+    float nominal_fz = 2600.0f;
+    float dfz = (normal_force - nominal_fz) / nominal_fz;
+    float mu_x = mu * (1.0f - 0.021f * dfz);
+    if (mu_x < 0.25f) mu_x = 0.25f;
+    if (mu_x > 1.60f) mu_x = 1.60f;
+    float mu_y = mu_x * 0.95f;
+
+    float Dx = mu_x * normal_force;
+    float Cx = 1.65f;
+    float Kx = c_kappa * (normal_force / nominal_fz);
+    float Bx = (Dx * Cx > 1e-4f) ? (Kx / (Cx * Dx)) : 10.0f;
+    float Ex = 0.30f;
+    float bx_k = Bx * w->kappa_filtered;
+    float fx_pacejka = Dx * sinf(Cx * atanf(bx_k - Ex * (bx_k - atanf(bx_k))));
+
+    float Dy = mu_y * normal_force;
+    float Cy = 1.30f;
+    float Ky = c_alpha * (normal_force / nominal_fz);
+    float By = (Dy * Cy > 1e-4f) ? (Ky / (Cy * Dy)) : 10.0f;
+    float Ey = -1.20f;
+    float by_a = By * w->alpha_filtered;
+    float fy_pacejka = Dy * sinf(Cy * atanf(by_a - Ey * (by_a - atanf(by_a))));
+
+    float fx_norm = (Dx > 1e-4f) ? (fx_pacejka / Dx) : 0.0f;
+    float fy_norm = (Dy > 1e-4f) ? (fy_pacejka / Dy) : 0.0f;
+    float combined = sqrtf(fx_norm * fx_norm + fy_norm * fy_norm);
+    float fx = fx_pacejka;
+    float fy = fy_pacejka;
+    if (combined > 1.0f) {
+        fx = fx_pacejka / combined;
+        fy = fy_pacejka / combined;
     }
 
     float speed = vec3_length(car->velocity);
@@ -248,6 +338,10 @@ void zero_vehicle_apply_aerodynamics(
     if (car->aero_airbrake_active > 1.0f) car->aero_airbrake_active = 1.0f;
 
     float effective_drag_coeff = car->aero_drag_coeff * (1.0f + 0.85f * car->aero_airbrake_active);
+    if (car->draft_factor > 0.0f) {
+        float df = fminf(1.0f, fmaxf(0.0f, car->draft_factor));
+        effective_drag_coeff *= (1.0f - 0.45f * df);
+    }
     if (speed > 1e-4f) {
         Vec3 drag = vec3_scale(car->velocity, -0.5f * rho * effective_drag_coeff * speed);
         *inout_total_force = vec3_add(*inout_total_force, drag);
@@ -288,13 +382,14 @@ void zero_vehicle_resolve_barrier_collision(ZeroVehicleEnhanced *car, ZeroGround
     int best_idx = 0;
     float best_t = 0.0f;
     float best_dist_sq = 1e30f;
+    const float (*spline)[2] = zero_track_get_active_spline();
 
     for (int i = 0; i < ZERO_TRACK_SPLINE_COUNT; ++i) {
         int next_i = (i + 1) % ZERO_TRACK_SPLINE_COUNT;
-        float ax = g_track_spline[i][0];
-        float az = g_track_spline[i][1];
-        float bx = g_track_spline[next_i][0];
-        float bz = g_track_spline[next_i][1];
+        float ax = spline[i][0];
+        float az = spline[i][1];
+        float bx = spline[next_i][0];
+        float bz = spline[next_i][1];
 
         float abx = bx - ax;
         float abz = bz - az;
@@ -321,10 +416,10 @@ void zero_vehicle_resolve_barrier_collision(ZeroVehicleEnhanced *car, ZeroGround
     }
 
     int next_idx = (best_idx + 1) % ZERO_TRACK_SPLINE_COUNT;
-    float ax = g_track_spline[best_idx][0];
-    float az = g_track_spline[best_idx][1];
-    float bx = g_track_spline[next_idx][0];
-    float bz = g_track_spline[next_idx][1];
+    float ax = spline[best_idx][0];
+    float az = spline[best_idx][1];
+    float bx = spline[next_idx][0];
+    float bz = spline[next_idx][1];
 
     float abx = bx - ax;
     float abz = bz - az;
@@ -343,10 +438,19 @@ void zero_vehicle_resolve_barrier_collision(ZeroVehicleEnhanced *car, ZeroGround
     float to_car_z = car->position.z - proj_z;
     float lat_offset = to_car_x * nx + to_car_z * nz;
 
-    const float corridor_limit = ZERO_TRACK_BARRIER_DIST - 1.25f;
+    Mat4 ch_rot = quat_to_mat4(car->orientation);
+    Vec3 fwd = vec3(ch_rot.m[8], ch_rot.m[9], ch_rot.m[10]);
+    Vec3 rgt = vec3(ch_rot.m[0], ch_rot.m[1], ch_rot.m[2]);
+    float fwd_proj = fabsf(fwd.x * nx + fwd.z * nz);
+    float rgt_proj = fabsf(rgt.x * nx + rgt.z * nz);
+    float car_half_extent = 2.25f * fwd_proj + 0.95f * rgt_proj;
+    if (car_half_extent < 1.0f) car_half_extent = 1.0f;
+    if (car_half_extent > 2.45f) car_half_extent = 2.45f;
+
+    const float corridor_limit = ZERO_TRACK_BARRIER_DIST - car_half_extent;
     if (fabsf(lat_offset) > corridor_limit) {
         float sign = (lat_offset >= 0.0f) ? 1.0f : -1.0f;
-        float target_lat = sign * (corridor_limit - 0.25f);
+        float target_lat = sign * (corridor_limit - 0.15f);
 
         car->position.x = proj_x + nx * target_lat;
         car->position.z = proj_z + nz * target_lat;
@@ -354,42 +458,75 @@ void zero_vehicle_resolve_barrier_collision(ZeroVehicleEnhanced *car, ZeroGround
         float wall_nx = -sign * nx;
         float wall_nz = -sign * nz;
 
-        float vn = car->velocity.x * wall_nx + car->velocity.z * wall_nz;
-        float vt = car->velocity.x * tx + car->velocity.z * tz;
+        // 3D Orthonormal Basis: Normal (wall_nx, 0, wall_nz), Tangent (tx, 0, tz), Up (0, 1, 0)
+        float v_normal = car->velocity.x * wall_nx + car->velocity.z * wall_nz;
+        float v_tangent = car->velocity.x * tx + car->velocity.z * tz;
+        float v_vertical = car->velocity.y;
 
-        float restitution = 0.65f;
-        float new_vn = fabsf(vn) * restitution;
-        if (new_vn < 4.0f) new_vn = 4.0f;
-
-        car->velocity.x = wall_nx * new_vn + tx * vt * 0.98f;
-        car->velocity.z = wall_nz * new_vn + tz * vt * 0.98f;
-
-        Mat4 ch_rot = quat_to_mat4(car->orientation);
-        Vec3 fwd = vec3(ch_rot.m[8], ch_rot.m[9], ch_rot.m[10]);
-        float fwd_dot_wall = fwd.x * wall_nx + fwd.z * wall_nz;
-        if (fwd_dot_wall < 0.0f) {
-            float deflect_torque = (wall_nx * fwd.z - wall_nz * fwd.x) * 4.5f;
-            car->angular_velocity.y = deflect_torque;
-        } else {
-            car->angular_velocity.y *= 0.70f;
+        float hit_spd = vec3_length(car->velocity);
+        float reg_spd = fmaxf(hit_spd, 2.5f);
+        if (reg_spd > car->barrier_hit_speed) {
+            car->barrier_hit_speed = reg_spd;
+            car->barrier_hit_pos = vec3(proj_x + nx * (sign * (corridor_limit + car_half_extent * 0.90f)),
+                                        car->position.y + 0.45f,
+                                        proj_z + nz * (sign * (corridor_limit + car_half_extent * 0.90f)));
+            car->barrier_hit_normal = vec3(wall_nx, 0.0f, wall_nz);
         }
-        car->angular_velocity.x *= 0.50f;
-        car->angular_velocity.z *= 0.50f;
+
+        // Only resolve collision when vehicle has velocity directed into barrier surface (v_normal < 0)
+        if (v_normal < 0.0f) {
+            float inward_normal_spd = -v_normal;
+            float new_v_normal = 0.0f;
+            float new_v_tangent = v_tangent;
+
+            if (inward_normal_spd <= ZERO_BARRIER_GLANCING_MAX_VN) {
+                // Low normal momentum: glancing scrape preserves tangential speed while reflecting gently
+                new_v_normal = fminf(inward_normal_spd * ZERO_BARRIER_RESTITUTION_GLANCE, ZERO_BARRIER_MAX_REBOUND_GLANCE);
+                new_v_tangent = v_tangent * (1.0f - ZERO_BARRIER_FRICTION_GLANCE);
+
+                // Align chassis yaw rate with guardrail tangent to prevent abrupt spinout
+                float yaw_align_moment = (wall_nx * fwd.z - wall_nz * fwd.x) * ZERO_BARRIER_ALIGN_TORQUE;
+                car->angular_velocity.y = yaw_align_moment;
+            } else {
+                // High normal momentum: blunt impact absorbs energy with higher deflection and friction
+                new_v_normal = inward_normal_spd * ZERO_BARRIER_RESTITUTION_DIRECT;
+                new_v_tangent = v_tangent * (1.0f - ZERO_BARRIER_FRICTION_DIRECT);
+
+                float yaw_deflect_moment = (wall_nx * fwd.z - wall_nz * fwd.x) * ZERO_BARRIER_BLUNT_TORQUE;
+                car->angular_velocity.y = yaw_deflect_moment;
+            }
+
+            // Reconstruct 3D velocity vector preserving vertical dynamics
+            car->velocity.x = wall_nx * new_v_normal + tx * new_v_tangent;
+            car->velocity.y = v_vertical;
+            car->velocity.z = wall_nz * new_v_normal + tz * new_v_tangent;
+
+            car->angular_velocity.x *= 0.65f;
+            car->angular_velocity.z *= 0.65f;
+        }
     }
 
     float ground_y = 0.0f;
     if (ground_fn) ground_y = ground_fn(car->position.x, car->position.z, NULL);
-    Mat4 ch_rot = quat_to_mat4(car->orientation);
+    ch_rot = quat_to_mat4(car->orientation);
     Vec3 u_up = vec3(ch_rot.m[4], ch_rot.m[5], ch_rot.m[6]);
     float min_h = (u_up.y < 0.65f) ? (ground_y + 0.38f) : (ground_y + 0.18f);
-    if (car->position.y < min_h) car->position.y = min_h;
-    if (car->position.y > ground_y + 0.85f) car->position.y = ground_y + 0.85f;
-    if (car->velocity.y > 1.8f) car->velocity.y = 1.8f;
-    if (car->velocity.y < -4.0f) car->velocity.y = -4.0f;
+    if (car->position.y < min_h) {
+        car->position.y = min_h;
+        if (car->velocity.y < 0.0f) car->velocity.y = 0.0f;
+    }
+    float max_ceiling = (car->airtime > 0.0f || car->position.y > ground_y + 1.2f) ? (ground_y + 18.0f) : (ground_y + 5.5f);
+    float max_vy = (car->airtime > 0.0f || car->position.y > ground_y + 1.2f) ? 22.0f : 12.0f;
+    if (car->position.y > max_ceiling) {
+        car->position.y = max_ceiling;
+        if (car->velocity.y > 0.0f) car->velocity.y = 0.0f;
+    }
+    if (car->velocity.y > max_vy) car->velocity.y = max_vy;
+    if (car->velocity.y < -35.0f) car->velocity.y = -35.0f;
 }
 
-void zero_vehicle_update_drift_telemetry(ZeroVehicleEnhanced *car) {
-    if (!car) return;
+void zero_vehicle_update_drift_telemetry(ZeroVehicleEnhanced *car, float dt) {
+    if (!car || dt <= 0.0f) return;
 
     Mat4 ch_rot = quat_to_mat4(car->orientation);
     Vec3 ch_fwd = vec3(ch_rot.m[8], ch_rot.m[9], ch_rot.m[10]);
@@ -408,24 +545,36 @@ void zero_vehicle_update_drift_telemetry(ZeroVehicleEnhanced *car) {
         bool high_angle = (car->drift_angle >= 8.0f);
         bool hb_slide = (car->handbrake && car->speed_kmh > 12.0f);
         car->is_drifting = (car->speed_kmh > 15.0f && (high_angle || hb_slide));
+        if (car->is_drifting) {
+            car->drift_score += (car->speed_kmh * (car->drift_angle / 15.0f)) * dt;
+        }
     } else {
         car->drift_angle = 0.0f;
         car->is_drifting = false;
     }
 }
 
-ZeroVehicleEnhanced zero_vehicle_enhanced_create(Vec3 spawn_pos, Quat spawn_rot) {
+ZeroVehicleEnhanced zero_vehicle_enhanced_create_with_config(Vec3 spawn_pos, Quat spawn_rot, const ZeroVehicleTuningProfile *config) {
     ZeroVehicleEnhanced car;
     memset(&car, 0, sizeof(car));
+
+    ZeroVehicleTuningProfile default_cfg;
+    if (!config) {
+        default_cfg = zero_vehicle_config_get_apex_coupe();
+        config = &default_cfg;
+    }
+    car.config = *config;
 
     car.position = spawn_pos;
     float q_mag = quat_dot(spawn_rot, spawn_rot);
     car.orientation = (q_mag > 1e-4f) ? quat_normalize(spawn_rot) : quat_identity();
-    car.transform = mat4_identity();
+    Mat4 init_r = quat_to_mat4(car.orientation);
+    Mat4 init_t = mat4_translate(car.position);
+    car.transform = mat4_mul(init_t, init_r);
 
-    car.mass = ZERO_VEHICLE_MASS;
-    car.inertia = vec3(1400.0f, 950.0f, 750.0f);
-    car.inv_inertia = vec3(1.0f / 1400.0f, 1.0f / 950.0f, 1.0f / 750.0f);
+    car.mass = config->curb_weight_kg > 0.0f ? config->curb_weight_kg : ZERO_VEHICLE_MASS;
+    car.inertia = (config->inertia_tensor.x > 0.0f) ? config->inertia_tensor : vec3(2400.0f, 2600.0f, 650.0f);
+    car.inv_inertia = vec3(1.0f / car.inertia.x, 1.0f / car.inertia.y, 1.0f / car.inertia.z);
 
     float half_width_f = 0.82f;
     float half_width_r = 0.84f;
@@ -433,31 +582,35 @@ ZeroVehicleEnhanced zero_vehicle_enhanced_create(Vec3 spawn_pos, Quat spawn_rot)
     float rear_z = -1.30f;
 
     // Wheel 0: FL
-    car.wheels[0].hardpoint = vec3(-half_width_f, 0.0f, front_z);
+    car.wheels[0].hardpoint = vec3(-half_width_f, 0.18f, front_z);
     car.wheels[0].is_front = true;
     car.wheels[0].is_drive = false;
 
     // Wheel 1: FR
-    car.wheels[1].hardpoint = vec3(half_width_f, 0.0f, front_z);
+    car.wheels[1].hardpoint = vec3(half_width_f, 0.18f, front_z);
     car.wheels[1].is_front = true;
     car.wheels[1].is_drive = false;
 
     // Wheel 2: RL
-    car.wheels[2].hardpoint = vec3(-half_width_r, 0.0f, rear_z);
+    car.wheels[2].hardpoint = vec3(-half_width_r, 0.18f, rear_z);
     car.wheels[2].is_front = false;
     car.wheels[2].is_drive = true;
 
     // Wheel 3: RR
-    car.wheels[3].hardpoint = vec3(half_width_r, 0.0f, rear_z);
+    car.wheels[3].hardpoint = vec3(half_width_r, 0.18f, rear_z);
     car.wheels[3].is_front = false;
     car.wheels[3].is_drive = true;
 
+    float r_length = config->suspension.rest_length > 0.0f ? config->suspension.rest_length : ZERO_SUSP_REST_LENGTH;
+    float t_radius = config->tire.radius > 0.0f ? config->tire.radius : ZERO_TIRE_RADIUS;
+
     for (int i = 0; i < 4; ++i) {
-        car.wheels[i].rest_length = ZERO_SUSP_REST_LENGTH;
-        car.wheels[i].spring_stiffness = ZERO_SUSP_SPRING_K;
-        car.wheels[i].damping_rate = ZERO_SUSP_DAMPER_C;
-        car.wheels[i].radius = ZERO_TIRE_RADIUS;
-        car.wheels[i].current_length = ZERO_SUSP_REST_LENGTH;
+        car.wheels[i].rest_length = r_length;
+        car.wheels[i].spring_stiffness = (i < 2) ? config->suspension.spring_stiffness_front : config->suspension.spring_stiffness_rear;
+        if (car.wheels[i].spring_stiffness <= 0.0f) car.wheels[i].spring_stiffness = ZERO_SUSP_SPRING_K;
+        car.wheels[i].damping_rate = config->suspension.damper_bump > 0.0f ? config->suspension.damper_bump : ZERO_SUSP_DAMPER_C;
+        car.wheels[i].radius = t_radius;
+        car.wheels[i].current_length = r_length;
         car.wheels[i].compression = 0.0f;
         car.wheels[i].suspension_velocity = 0.0f;
         car.wheels[i].is_grounded = false;
@@ -466,40 +619,56 @@ ZeroVehicleEnhanced zero_vehicle_enhanced_create(Vec3 spawn_pos, Quat spawn_rot)
         car.wheels[i].steer_angle = 0.0f;
         car.wheels[i].rotation_angle = 0.0f;
         car.wheels[i].angular_velocity = 0.0f;
+        car.wheels[i].kappa_filtered = 0.0f;
+        car.wheels[i].alpha_filtered = 0.0f;
     }
 
-    car.anti_roll_stiffness_front = ZERO_ARB_STIFFNESS_FRONT;
-    car.anti_roll_stiffness_rear = ZERO_ARB_STIFFNESS_REAR;
+    car.anti_roll_stiffness_front = config->suspension.anti_roll_front > 0.0f ? config->suspension.anti_roll_front : ZERO_ARB_STIFFNESS_FRONT;
+    car.anti_roll_stiffness_rear = config->suspension.anti_roll_rear > 0.0f ? config->suspension.anti_roll_rear : ZERO_ARB_STIFFNESS_REAR;
 
     car.transmission.current_gear = ZERO_GEAR_1;
     car.transmission.target_gear = ZERO_GEAR_1;
-    car.transmission.gear_ratios[0] = -3.40f;
-    car.transmission.gear_ratios[1] =  3.60f;
-    car.transmission.gear_ratios[2] =  2.19f;
-    car.transmission.gear_ratios[3] =  1.52f;
-    car.transmission.gear_ratios[4] =  1.18f;
-    car.transmission.gear_ratios[5] =  0.95f;
-    car.transmission.gear_ratios[6] =  0.78f;
-    car.transmission.final_drive_ratio = 3.73f;
+    for (int g = 0; g < 7; ++g) {
+        car.transmission.gear_ratios[g] = config->drivetrain.gear_ratios[g];
+    }
+    car.transmission.final_drive_ratio = config->drivetrain.final_drive_ratio > 0.0f ? config->drivetrain.final_drive_ratio : 3.73f;
     car.transmission.shift_timer = 0.0f;
     car.transmission.shift_lockout_timer = 0.0f;
     car.transmission.torque_cut_factor = 1.0f;
     car.transmission.is_shifting = false;
     car.transmission.reverse_requested = false;
 
-    car.engine_rpm = ZERO_ENGINE_IDLE_RPM;
+    car.engine_rpm = config->drivetrain.idle_rpm > 0.0f ? config->drivetrain.idle_rpm : ZERO_ENGINE_IDLE_RPM;
     car.engine_torque = 0.0f;
     car.drive_wheel_torque = 0.0f;
 
-    car.aero_drag_coeff = 0.32f * 2.2f;
-    car.aero_front_downforce = 1.15f;
-    car.aero_rear_downforce = 1.65f;
-    car.aero_diffuser_factor = 0.85f;
+    car.aero_drag_coeff = config->aero.drag_coefficient > 0.0f ? config->aero.drag_coefficient : (0.32f * 2.2f);
+    car.aero_front_downforce = config->aero.front_downforce_coeff > 0.0f ? config->aero.front_downforce_coeff : 1.15f;
+    car.aero_rear_downforce = config->aero.rear_downforce_coeff > 0.0f ? config->aero.rear_downforce_coeff : 1.65f;
+    car.aero_diffuser_factor = config->aero.diffuser_suction_coeff > 0.0f ? config->aero.diffuser_suction_coeff : 0.85f;
     car.aero_airbrake_active = 0.0f;
+
+    car.nitro_meter = 1.0f;
+    car.is_boosting = false;
+    car.is_shockwave = false;
+    car.draft_factor = 0.0f;
+    car.drift_score = 0.0f;
+    car.airtime = 0.0f;
+    car.spin_angle = 0.0f;
+    car.is_flat_spinning = false;
+    car.stunt_reward_timer = 0.0f;
+    car.is_barrel_rolling = false;
+    car.roll_angle = 0.0f;
+    car.barrel_roll_reward_timer = 0.0f;
 
     car.race_position = 1;
 
     return car;
+}
+
+ZeroVehicleEnhanced zero_vehicle_enhanced_create(Vec3 spawn_pos, Quat spawn_rot) {
+    ZeroVehicleTuningProfile default_cfg = zero_vehicle_config_get_apex_coupe();
+    return zero_vehicle_enhanced_create_with_config(spawn_pos, spawn_rot, &default_cfg);
 }
 
 void zero_vehicle_enhanced_reset(ZeroVehicleEnhanced *car, Vec3 spawn_pos, Quat spawn_rot) {
@@ -510,7 +679,9 @@ void zero_vehicle_enhanced_reset(ZeroVehicleEnhanced *car, Vec3 spawn_pos, Quat 
     car->orientation = (q_mag > 1e-4f) ? quat_normalize(spawn_rot) : quat_identity();
     car->velocity = vec3(0.0f, 0.0f, 0.0f);
     car->angular_velocity = vec3(0.0f, 0.0f, 0.0f);
-    car->transform = mat4_identity();
+    Mat4 res_r = quat_to_mat4(car->orientation);
+    Mat4 res_t = mat4_translate(car->position);
+    car->transform = mat4_mul(res_t, res_r);
 
     car->throttle_input = 0.0f;
     car->brake_input = 0.0f;
@@ -520,6 +691,19 @@ void zero_vehicle_enhanced_reset(ZeroVehicleEnhanced *car, Vec3 spawn_pos, Quat 
     car->speed_kmh = 0.0f;
     car->drift_angle = 0.0f;
     car->is_drifting = false;
+
+    car->nitro_meter = 1.0f;
+    car->is_boosting = false;
+    car->is_shockwave = false;
+    car->draft_factor = 0.0f;
+    car->drift_score = 0.0f;
+    car->airtime = 0.0f;
+    car->spin_angle = 0.0f;
+    car->is_flat_spinning = false;
+    car->stunt_reward_timer = 0.0f;
+    car->is_barrel_rolling = false;
+    car->roll_angle = 0.0f;
+    car->barrel_roll_reward_timer = 0.0f;
 
     car->transmission.current_gear = ZERO_GEAR_1;
     car->transmission.target_gear = ZERO_GEAR_1;
@@ -542,11 +726,34 @@ void zero_vehicle_enhanced_reset(ZeroVehicleEnhanced *car, Vec3 spawn_pos, Quat 
         car->wheels[i].steer_angle = 0.0f;
         car->wheels[i].angular_velocity = 0.0f;
         car->wheels[i].rotation_angle = 0.0f;
+        car->wheels[i].kappa_filtered = 0.0f;
+        car->wheels[i].alpha_filtered = 0.0f;
     }
 }
 
 void zero_vehicle_enhanced_update(ZeroVehicleEnhanced *car, float dt, ZeroGroundHeightFn ground_fn) {
     if (!car || dt <= 0.0f) return;
+
+    // Overdrive Nitro & Shockwave consumption & recharge
+    if (car->is_boosting && car->nitro_meter > 0.0f) {
+        float burn_rate = car->is_shockwave ? 0.38f : 0.24f;
+        car->nitro_meter -= burn_rate * dt;
+        if (car->nitro_meter <= 0.0f) {
+            car->nitro_meter = 0.0f;
+            car->is_boosting = false;
+            car->is_shockwave = false;
+        }
+    } else {
+        car->is_shockwave = false;
+        float recharge = 0.03f;
+        if (car->is_drifting && car->speed_kmh > 35.0f) {
+            recharge += 0.14f;
+        }
+        if (car->draft_factor > 0.1f) {
+            recharge += 0.18f * car->draft_factor;
+        }
+        car->nitro_meter = fminf(1.0f, car->nitro_meter + recharge * dt);
+    }
 
     zero_vehicle_update_transmission(car, dt);
 
@@ -555,7 +762,6 @@ void zero_vehicle_enhanced_update(ZeroVehicleEnhanced *car, float dt, ZeroGround
 
     for (int step = 0; step < sub_steps; ++step) {
         Mat4 rot_mat = quat_to_mat4(car->orientation);
-        Vec3 u_right = vec3(rot_mat.m[0], rot_mat.m[1], rot_mat.m[2]);
         Vec3 u_up    = vec3(rot_mat.m[4], rot_mat.m[5], rot_mat.m[6]);
         Vec3 u_fwd   = vec3(rot_mat.m[8], rot_mat.m[9], rot_mat.m[10]);
 
@@ -610,11 +816,23 @@ void zero_vehicle_enhanced_update(ZeroVehicleEnhanced *car, float dt, ZeroGround
                 float inv_m = 1.0f / car->mass;
                 float w_i = inv_m + (r_z * r_z * car->inv_inertia.x) + (r_x * r_x * car->inv_inertia.z);
 
+                float bump_c = car->config.suspension.damper_bump > 0.0f ? car->config.suspension.damper_bump : w->damping_rate;
+                float rebound_c = car->config.suspension.damper_rebound > 0.0f ? car->config.suspension.damper_rebound : (w->damping_rate * 1.8f);
+                float effective_c = (susp_vel > 0.0f) ? rebound_c : bump_c;
+
+                float spring_f = w->spring_stiffness * compression;
+                float bump_stop_travel = w->rest_length * 0.25f;
+                if (compression > (w->rest_length - bump_stop_travel)) {
+                    float excess = compression - (w->rest_length - bump_stop_travel);
+                    float bump_k3 = car->config.suspension.bump_stop_stiffness > 0.0f ? car->config.suspension.bump_stop_stiffness : 45000.0f;
+                    spring_f += bump_k3 * (excess * excess * excess);
+                }
+
                 float k_term = w->spring_stiffness * sub_dt * sub_dt;
-                float c_term = w->damping_rate * sub_dt;
+                float c_term = effective_c * sub_dt;
                 float xpbd_denom = 1.0f + w_i * (k_term + c_term);
 
-                float raw_force = (w->spring_stiffness * compression) - (w->damping_rate * susp_vel);
+                float raw_force = spring_f - (effective_c * susp_vel);
                 float normal_f = raw_force / xpbd_denom;
                 if (normal_f < 0.0f) normal_f = 0.0f;
 
@@ -642,17 +860,74 @@ void zero_vehicle_enhanced_update(ZeroVehicleEnhanced *car, float dt, ZeroGround
         Vec3 total_force = vec3(0.0f, -9.81f * car->mass, 0.0f);
         Vec3 total_torque = vec3(0.0f, 0.0f, 0.0f);
 
+        float speed = vec3_length(car->velocity);
+        float q = 0.5f * 1.225f * speed * speed;
+        float df_per_wheel_front = q * car->aero_front_downforce * 0.25f;
+        float df_per_wheel_rear  = q * car->aero_rear_downforce  * 0.25f;
+
         for (int i = 0; i < 4; ++i) {
             if (!car->wheels[i].is_grounded) continue;
             Vec3 r_w = rotate_vector_by_quat(car->orientation, car->wheels[i].hardpoint);
             Vec3 f_tire = vec3(0.0f, 0.0f, 0.0f);
-            zero_vehicle_apply_brush_tire_friction(car, &car->wheels[i], f_susp[i], sub_dt, &f_tire);
+            float effective_fz = f_susp[i] + (car->wheels[i].is_front ? df_per_wheel_front : df_per_wheel_rear);
+            zero_vehicle_apply_brush_tire_friction(car, &car->wheels[i], effective_fz, sub_dt, &f_tire);
             Vec3 f_wheel = vec3_add(vec3_scale(u_up, f_susp[i]), f_tire);
             total_force = vec3_add(total_force, f_wheel);
             total_torque = vec3_add(total_torque, vec3_cross(r_w, f_wheel));
         }
 
         zero_vehicle_apply_aerodynamics(car, sub_dt, &total_force, &total_torque);
+
+        Vec3 u_right = vec3(rot_mat.m[0], rot_mat.m[1], rot_mat.m[2]);
+        float lon_accel = vec3_dot(total_force, u_fwd) / car->mass;
+        float pitch_gain = car->config.assist.pitch_squat_gain > 0.0f ? car->config.assist.pitch_squat_gain : 0.015f;
+        float max_pitch_tq = car->mass * 0.8f;
+        float p_tq = -lon_accel * pitch_gain * car->mass;
+        if (p_tq > max_pitch_tq) p_tq = max_pitch_tq;
+        if (p_tq < -max_pitch_tq) p_tq = -max_pitch_tq;
+        Vec3 pitch_torque = vec3_scale(u_right, p_tq);
+        total_torque = vec3_add(total_torque, pitch_torque);
+
+        float lat_accel = vec3_dot(total_force, u_right) / car->mass;
+        float roll_gain = car->config.assist.roll_lean_gain > 0.0f ? car->config.assist.roll_lean_gain : 0.025f;
+        float max_roll_tq = car->mass * 1.2f;
+        float r_tq = lat_accel * roll_gain * car->mass;
+        if (r_tq > max_roll_tq) r_tq = max_roll_tq;
+        if (r_tq < -max_roll_tq) r_tq = -max_roll_tq;
+        Vec3 roll_torque = vec3_scale(u_fwd, r_tq);
+        total_torque = vec3_add(total_torque, roll_torque);
+
+        bool grounded = car->wheels[0].is_grounded || car->wheels[1].is_grounded ||
+                        car->wheels[2].is_grounded || car->wheels[3].is_grounded;
+
+        // Layer 5: Physical Torque-Vectoring Assist & Steering Moment
+        if (grounded) {
+            Vec3 fwd_flat = vec3(u_fwd.x, 0.0f, u_fwd.z);
+            float fwd_flat_len = vec3_length(fwd_flat);
+            if (fwd_flat_len > 1e-4f) {
+                fwd_flat = vec3_scale(fwd_flat, 1.0f / fwd_flat_len);
+            } else {
+                fwd_flat = vec3(0.0f, 0.0f, 1.0f);
+            }
+            Vec3 right_flat = vec3(-fwd_flat.z, 0.0f, fwd_flat.x);
+
+            float v_fwd = vec3_dot(car->velocity, fwd_flat);
+            float v_lat = vec3_dot(car->velocity, right_flat);
+
+            // Modulate lateral slip retention physically: high grip when driving, controlled slide under handbrake
+            float slip_retain = car->handbrake ? 0.94f : 0.72f;
+            float target_v_lat = v_lat * powf(slip_retain, sub_dt * 30.0f);
+            car->velocity.x += right_flat.x * (target_v_lat - v_lat);
+            car->velocity.z += right_flat.z * (target_v_lat - v_lat);
+
+            // Assist yaw rate toward Ackermann steering arc
+            const float wheelbase = 2.65f;
+            float target_yaw_rate = (v_fwd / wheelbase) * tanf(current_steer) * 0.45f;
+            float yaw_diff = target_yaw_rate - car->angular_velocity.y;
+            float assist_gain = (car->handbrake || car->is_drifting) ? 1400.0f : 3200.0f;
+            Vec3 steer_torque = vec3_scale(u_up, yaw_diff * assist_gain);
+            total_torque = vec3_add(total_torque, steer_torque);
+        }
 
         Vec3 accel = vec3_scale(total_force, 1.0f / car->mass);
         car->velocity = vec3_add(car->velocity, vec3_scale(accel, sub_dt));
@@ -663,40 +938,28 @@ void zero_vehicle_enhanced_update(ZeroVehicleEnhanced *car, float dt, ZeroGround
         Vec3 righting_axis = vec3_cross(u_up, vec3(0.0f, 1.0f, 0.0f));
         float righting_len = vec3_length(righting_axis);
         if (righting_len > 1e-4f) {
-            Vec3 righting_torque = vec3_scale(righting_axis, car->mass * 90.0f);
+            Vec3 righting_torque = vec3_scale(righting_axis, car->mass * 18.0f);
             Vec3 righting_ang_accel = apply_world_inv_inertia(car->orientation, car->inv_inertia, righting_torque);
             car->angular_velocity = vec3_add(car->angular_velocity, vec3_scale(righting_ang_accel, sub_dt));
         }
 
-        car->angular_velocity.x = fmaxf(-1.0f, fminf(1.0f, car->angular_velocity.x * 0.70f));
-        car->angular_velocity.z = fmaxf(-1.0f, fminf(1.0f, car->angular_velocity.z * 0.70f));
+        car->angular_velocity.x = fmaxf(-4.0f, fminf(4.0f, car->angular_velocity.x * 0.96f));
+        car->angular_velocity.z = fmaxf(-4.0f, fminf(4.0f, car->angular_velocity.z * 0.96f));
 
-        if (u_up.y < 0.96f) {
+        // Physical upright stabilization (only when grounded and severely inverted/rolled, preventing rollovers without destroying airborne stunts/banking)
+        if (grounded && u_up.y < 0.25f) {
             float cur_yaw = atan2f(u_fwd.x, u_fwd.z);
             Quat target_upright = quat_from_axis_angle(vec3(0.0f, 1.0f, 0.0f), cur_yaw);
-            car->orientation = quat_slerp(car->orientation, target_upright, fminf(1.0f, sub_dt * 25.0f));
-            car->angular_velocity.x = 0.0f;
-            car->angular_velocity.z = 0.0f;
+            car->orientation = quat_slerp(car->orientation, target_upright, fminf(1.0f, sub_dt * 5.0f));
+            rot_mat = quat_to_mat4(car->orientation);
+            u_up    = vec3(rot_mat.m[4], rot_mat.m[5], rot_mat.m[6]);
+            u_fwd   = vec3(rot_mat.m[8], rot_mat.m[9], rot_mat.m[10]);
         }
 
-        float v_forward = vec3_dot(car->velocity, u_fwd);
-        float v_lateral = vec3_dot(car->velocity, u_right);
-        float v_vertical = vec3_dot(car->velocity, u_up);
-
-        float lateral_slip_retained = car->handbrake ? 0.88f : 0.12f;
-        v_lateral *= powf(lateral_slip_retained, sub_dt * 30.0f);
-        car->velocity = vec3_add(
-            vec3_scale(u_fwd, v_forward),
-            vec3_add(vec3_scale(u_right, v_lateral), vec3_scale(u_up, v_vertical))
-        );
-
-        const float wheelbase = 2.65f;
-        float target_yaw_rate = (v_forward / wheelbase) * tanf(current_steer) * 0.42f;
-        float yaw_blend = car->handbrake ? 0.35f : 0.45f;
-        car->angular_velocity.y += (target_yaw_rate - car->angular_velocity.y) * yaw_blend * (sub_dt * 60.0f);
-
+        // True rigid-body translation integration
         car->position = vec3_add(car->position, vec3_scale(car->velocity, sub_dt));
 
+        // True rigid-body quaternion rotation integration
         Quat spin = {
             car->angular_velocity.x * 0.5f,
             car->angular_velocity.y * 0.5f,
@@ -710,16 +973,6 @@ void zero_vehicle_enhanced_update(ZeroVehicleEnhanced *car, float dt, ZeroGround
         car->orientation.w += dq.w * sub_dt;
         car->orientation = quat_normalize(car->orientation);
 
-        Mat4 ch_m = quat_to_mat4(car->orientation);
-        Vec3 u_post_up = vec3(ch_m.m[4], ch_m.m[5], ch_m.m[6]);
-        if (u_post_up.y < 0.95f) {
-            Vec3 u_post_fwd = vec3(ch_m.m[8], ch_m.m[9], ch_m.m[10]);
-            float yaw = atan2f(u_post_fwd.x, u_post_fwd.z);
-            car->orientation = quat_from_axis_angle(vec3(0.0f, 1.0f, 0.0f), yaw);
-            car->angular_velocity.x = 0.0f;
-            car->angular_velocity.z = 0.0f;
-        }
-
         zero_vehicle_resolve_barrier_collision(car, ground_fn);
     }
 
@@ -727,5 +980,114 @@ void zero_vehicle_enhanced_update(ZeroVehicleEnhanced *car, float dt, ZeroGround
     Mat4 trans_mat = mat4_translate(car->position);
     car->transform = mat4_mul(trans_mat, rot_mat);
 
-    zero_vehicle_update_drift_telemetry(car);
+    zero_vehicle_update_drift_telemetry(car, dt);
+
+    // Airborne Stunt & Airtime Detection
+    bool any_grounded = car->wheels[0].is_grounded || car->wheels[1].is_grounded ||
+                        car->wheels[2].is_grounded || car->wheels[3].is_grounded;
+    float current_ground_y = 0.0f;
+    if (ground_fn) current_ground_y = ground_fn(car->position.x, car->position.z, NULL);
+    if (!any_grounded && car->position.y > (current_ground_y + 0.45f)) {
+        car->airtime += dt;
+        if (fabsf(car->steer_input) > 0.50f && car->handbrake) {
+            car->is_flat_spinning = true;
+        } else if (car->is_boosting && fabsf(car->steer_input) > 0.35f && !car->is_flat_spinning) {
+            car->is_barrel_rolling = true;
+        }
+        if (car->is_flat_spinning) {
+            float spin_deg = (car->steer_input > 0.0f ? 720.0f : -720.0f) * dt;
+            car->spin_angle += fabsf(spin_deg);
+            float rad = spin_deg * (3.14159265f / 180.0f);
+            Quat spin_step = quat_from_axis_angle(vec3(0.0f, 1.0f, 0.0f), rad);
+            car->orientation = quat_normalize(quat_mul(spin_step, car->orientation));
+            if (car->spin_angle >= 360.0f) {
+                car->spin_angle -= 360.0f;
+                car->drift_score += 1000.0f;
+                car->nitro_meter = 1.0f;
+                car->stunt_reward_timer = 2.0f;
+            }
+        } else if (car->is_barrel_rolling) {
+            float roll_deg = (car->steer_input > 0.0f ? 540.0f : -540.0f) * dt;
+            car->roll_angle += fabsf(roll_deg);
+            float rad = roll_deg * (3.14159265f / 180.0f);
+            Quat roll_step = quat_from_axis_angle(vec3(0.0f, 0.0f, 1.0f), rad);
+            car->orientation = quat_normalize(quat_mul(car->orientation, roll_step));
+            if (car->roll_angle >= 360.0f) {
+                car->roll_angle -= 360.0f;
+                car->drift_score += 1200.0f;
+                car->nitro_meter = 1.0f;
+                car->barrel_roll_reward_timer = 2.0f;
+            }
+        }
+    } else {
+        if (car->airtime > 0.45f) {
+            car->drift_score += car->airtime * 300.0f;
+            car->nitro_meter = fminf(1.0f, car->nitro_meter + car->airtime * 0.25f);
+        }
+        car->airtime = 0.0f;
+        car->is_flat_spinning = false;
+        car->spin_angle = 0.0f;
+        car->is_barrel_rolling = false;
+        car->roll_angle = 0.0f;
+    }
+    if (car->stunt_reward_timer > 0.0f) {
+        car->stunt_reward_timer -= dt;
+    }
+    if (car->barrel_roll_reward_timer > 0.0f) {
+        car->barrel_roll_reward_timer -= dt;
+    }
+
+    car->speed_kmh = vec3_length(car->velocity) * 3.6f;
+    Mat4 final_r = quat_to_mat4(car->orientation);
+    Mat4 final_t = mat4_translate(car->position);
+    car->transform = mat4_mul(final_t, final_r);
+
+    // Dynamic 4-Wheel Suspension Travel & Chassis Posture
+    float avg_comp = 0.25f * (car->wheels[0].compression + car->wheels[1].compression +
+                             car->wheels[2].compression + car->wheels[3].compression);
+    car->suspension_heave = -avg_comp * 0.85f;
+
+    // Weight transfer pitch: front vs rear compression delta (dive on braking, squat on acceleration)
+    float f_comp = 0.5f * (car->wheels[0].compression + car->wheels[1].compression);
+    float r_comp = 0.5f * (car->wheels[2].compression + car->wheels[3].compression);
+    float susp_pitch = (r_comp - f_comp) / 2.65f;
+    car->chassis_pitch = susp_pitch;
+
+    // Chassis roll lean: left vs right compression delta (lean into/out of corners)
+    float l_comp = 0.5f * (car->wheels[0].compression + car->wheels[2].compression);
+    float rt_comp = 0.5f * (car->wheels[1].compression + car->wheels[3].compression);
+    float susp_roll = (l_comp - rt_comp) / 1.66f;
+    car->chassis_roll = susp_roll;
+
+    // Front-wheel visual counter-steer into velocity vector during drifts
+    Mat4 ch_rot = quat_to_mat4(car->orientation);
+    Vec3 ch_fwd = vec3(ch_rot.m[8], ch_rot.m[9], ch_rot.m[10]);
+    Vec3 ch_right = vec3(ch_rot.m[0], ch_rot.m[1], ch_rot.m[2]);
+    float v_fwd_body = vec3_dot(car->velocity, ch_fwd);
+    float v_lat_body = vec3_dot(car->velocity, ch_right);
+    float body_slip = (fabsf(v_fwd_body) > 1.5f) ? atan2f(v_lat_body, fabsf(v_fwd_body)) : 0.0f;
+    if (car->is_drifting || (fabsf(body_slip) > 0.08f && car->speed_kmh > 15.0f)) {
+        float counter_ang = -body_slip * 0.70f;
+        car->visual_steer_angle = fmaxf(-0.55f, fminf(0.55f, car->wheels[0].steer_angle + counter_ang));
+    } else {
+        car->visual_steer_angle = car->wheels[0].steer_angle;
+    }
+
+    // Landing bump-stop bottom-out detection
+    bool bottomed = false;
+    for (int w = 0; w < 4; ++w) {
+        if (car->wheels[w].compression > (car->wheels[w].rest_length * 0.45f)) {
+            bottomed = true;
+            break;
+        }
+    }
+    if (bottomed) {
+        car->is_bottomed_out = true;
+        car->bottom_out_timer = 0.18f;
+    } else if (car->bottom_out_timer > 0.0f) {
+        car->bottom_out_timer -= dt;
+        if (car->bottom_out_timer <= 0.0f) car->is_bottomed_out = false;
+    } else {
+        car->is_bottomed_out = false;
+    }
 }

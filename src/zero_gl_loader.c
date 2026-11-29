@@ -53,11 +53,14 @@ bool zero_gl_load_core_profile(void) {
     /* Texture units & parameters */
     zgl.glActiveTexture = (PFNGLACTIVETEXTUREPROC)get_proc("glActiveTexture");
     zgl.glTexParameterfv = (PFNGLTEXPARAMETERFVPROC)get_proc("glTexParameterfv");
+    zgl.glGenerateMipmap = (PFNGLGENERATEMIPMAPPROC)get_proc("glGenerateMipmap");
 
     /* Uniforms */
     zgl.glUniform1i = (PFNGLUNIFORM1IPROC)get_proc("glUniform1i");
     zgl.glUniform1iv = (PFNGLUNIFORM1IVPROC)get_proc("glUniform1iv");
     zgl.glUniform1fv = (PFNGLUNIFORM1FVPROC)get_proc("glUniform1fv");
+    zgl.glUniform2f = (PFNGLUNIFORM2FPROC)get_proc("glUniform2f");
+    zgl.glUniform4f = (PFNGLUNIFORM4FPROC)get_proc("glUniform4f");
     zgl.glUniform3fv = (PFNGLUNIFORM3FVPROC)get_proc("glUniform3fv");
 
     if (!zgl.glCreateShader || !zgl.glCreateProgram || !zgl.glGenVertexArrays || !zgl.glGenBuffers) {

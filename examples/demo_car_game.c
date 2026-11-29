@@ -19,14 +19,6 @@ static float track_ground_fn(float x, float z, Vec3 *out_normal) {
     return 0.0f;
 }
 
-static inline Vec3 vec3_lerp(Vec3 a, Vec3 b, float t) {
-    return vec3(
-        a.x + (b.x - a.x) * t,
-        a.y + (b.y - a.y) * t,
-        a.z + (b.z - a.z) * t
-    );
-}
-
 // Next-Gen GTA-Style Unified 3D PBR, Procedural Skybox, and 2D HUD Vertex Shader
 static const char *get_nextgen_vert_shader(void) {
     return 

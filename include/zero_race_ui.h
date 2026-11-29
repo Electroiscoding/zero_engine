@@ -15,6 +15,8 @@ typedef enum ZeroGameFlowState {
     ZERO_STATE_CAR_SELECT,
     ZERO_STATE_TRACK_SELECT,
     ZERO_STATE_SETTINGS,
+    ZERO_STATE_MULTIPLAYER_MENU,
+    ZERO_STATE_ROOM_LOBBY,
     ZERO_STATE_COUNTDOWN,
     ZERO_STATE_RACING,
     ZERO_STATE_PAUSED,
@@ -56,6 +58,18 @@ typedef struct ZeroGameTelemetry {
     float drift_angle;
     float player_spline_t;
     float ai_spline_t[3];
+    int ai_teach_laps; /* 0 = recording lap 1, >0 = trained on N averaged laps */
+    float nitro_meter;  /* [0.0, 1.0] */
+    bool is_boosting;
+    float draft_factor;
+    float drift_score;
+    float takedown_timer;
+    float near_miss_timer;
+    bool is_shockwave;
+    float stunt_timer;
+    float barrel_roll_timer;
+    float airtime;
+    float jump_landing_timer;
 } ZeroGameTelemetry;
 
 typedef struct ZeroAudioSettings {
@@ -79,6 +93,9 @@ typedef struct ZeroGameUI {
     ZeroGameFlowState prev_state;
     int selected_car_idx;
     int selected_track_idx;
+    int selected_tod_idx;   /* 0 = Daylight, 1 = Sunset, 2 = Midnight, 3 = Overcast */
+    int selected_laps_idx;  /* 0 = 1 Lap, 1 = 3 Laps, 2 = 5 Laps, 3 = 10 Laps */
+    int selected_ai_count;  /* 0 = Solo/Time Trial, 1 = 1 AI, 2 = 2 AI, 3 = 3 AI */
     ZeroAudioSettings audio_settings;
     float countdown_timer; /* 3.0 -> 0.0 */
     float prev_countdown_timer;
@@ -100,6 +117,35 @@ typedef struct ZeroGameUI {
     bool menu_beep_triggered;
     bool countdown_red_triggered;
     bool countdown_green_triggered;
+
+    /* Multiplayer Room System State */
+    char player_name[32];
+    char room_code_input[32];
+    int room_code_cursor;
+    bool is_hosting;
+    bool is_multiplayer;
+    int player_slot; /* 0 = host, 1-3 = guest */
+    bool is_ready;
+    char room_code_display[32];
+    char host_ip_str[32];
+    uint16_t host_port;
+    bool start_race_requested;
+    bool leave_room_requested;
+    bool join_room_requested;
+    bool host_room_requested;
+    int kick_requested_slot;    /* -1 = none, 1-3 = kick guest slot */
+    int toggle_slot_requested;  /* -1 = none, 1-3 = toggle open/bot/locked */
+    uint8_t slot_type[4];       /* 0 = Open/Human, 1 = AI Bot, 2 = Locked */
+    bool was_kicked;
+    char kick_reason[64];
+    struct {
+        char name[32];
+        int car_idx;
+        bool is_ready;
+        bool is_connected;
+        uint8_t slot_type;
+        uint16_t ping_ms;
+    } lobby_slots[4];
 } ZeroGameUI;
 
 /* Core Lifecycle & Frame Rendering */
@@ -114,6 +160,8 @@ void zero_game_ui_render_main_menu(ZeroGameUI *gui, float screen_w, float screen
 void zero_game_ui_render_car_select(ZeroGameUI *gui, float screen_w, float screen_h);
 void zero_game_ui_render_track_select(ZeroGameUI *gui, float screen_w, float screen_h);
 void zero_game_ui_render_settings(ZeroGameUI *gui, float screen_w, float screen_h);
+void zero_game_ui_render_multiplayer_menu(ZeroGameUI *gui, float screen_w, float screen_h);
+void zero_game_ui_render_room_lobby(ZeroGameUI *gui, float screen_w, float screen_h);
 void zero_game_ui_render_countdown(ZeroGameUI *gui, float screen_w, float screen_h);
 void zero_game_ui_render_hud(ZeroGameUI *gui, const ZeroGameTelemetry *telem, float screen_w, float screen_h);
 void zero_game_ui_render_pause(ZeroGameUI *gui, float screen_w, float screen_h);

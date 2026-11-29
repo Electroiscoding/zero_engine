@@ -235,6 +235,8 @@ void zero_sky_forward_uniforms(const ZeroSky *sky, ZeroShader *target_shader) {
     zero_shader_set_vec3(target_shader, "u_sun_color", sky->state.sun_color);
     zero_shader_set_vec3(target_shader, "u_light_color", sky->state.sun_color);
     zero_shader_set_vec3(target_shader, "u_ambient_color", sky->state.ambient_color);
+    zero_shader_set_vec3(target_shader, "u_sky_zenith", sky->state.sky_zenith_color);
+    zero_shader_set_vec3(target_shader, "u_sky_horizon", sky->state.sky_horizon_color);
 }
 
 const char *zero_sky_shader_vert(void) {

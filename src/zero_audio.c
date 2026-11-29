@@ -209,6 +209,11 @@ void zero_audio_shutdown(ZeroAudioEngine *audio) {
             audio->pipe_file = NULL;
         }
 
+        if (audio->bgm_file) {
+            fclose(audio->bgm_file);
+            audio->bgm_file = NULL;
+        }
+
         pthread_mutex_destroy(&audio->lock);
     }
 }
@@ -221,6 +226,8 @@ void zero_audio_update_params(ZeroAudioEngine *audio, const ZeroAudioParams *par
     audio->params.throttle = params->throttle;
     audio->params.tire_slip_ratio = params->tire_slip_ratio;
     audio->params.vehicle_speed_kmh = params->vehicle_speed_kmh;
+    audio->params.is_boosting = params->is_boosting;
+    audio->params.draft_factor = params->draft_factor;
 
     if (params->trigger_shift_pop) {
         audio->params.trigger_shift_pop = true;
@@ -238,6 +245,117 @@ void zero_audio_update_params(ZeroAudioEngine *audio, const ZeroAudioParams *par
         audio->params.trigger_crash = true;
         audio->params.crash_intensity = params->crash_intensity;
     }
+    if (params->trigger_takedown) {
+        audio->params.trigger_takedown = true;
+    }
+    if (params->trigger_near_miss) {
+        audio->params.trigger_near_miss = true;
+    }
+    if (params->trigger_hyper_drift) {
+        audio->params.trigger_hyper_drift = true;
+    }
+    if (params->trigger_shockwave) {
+        audio->params.trigger_shockwave = true;
+    }
+    if (params->trigger_airtime_stunt) {
+        audio->params.trigger_airtime_stunt = true;
+    }
+    if (params->trigger_turbo_bov) {
+        audio->params.trigger_turbo_bov = true;
+    }
+    if (params->trigger_ramp_launch) {
+        audio->params.trigger_ramp_launch = true;
+    }
+    pthread_mutex_unlock(&audio->lock);
+}
+
+bool zero_audio_play_bgm(ZeroAudioEngine *audio, const char *filepath, float volume, bool loop) {
+    if (!audio || !filepath) return false;
+
+    FILE *f = fopen(filepath, "rb");
+    if (!f) return false;
+
+    char riff[4];
+    uint32_t riff_size = 0;
+    char wave[4];
+    if (fread(riff, 1, 4, f) != 4 || memcmp(riff, "RIFF", 4) != 0 ||
+        fread(&riff_size, 4, 1, f) != 1 ||
+        fread(wave, 1, 4, f) != 4 || memcmp(wave, "WAVE", 4) != 0) {
+        fclose(f);
+        return false;
+    }
+
+    int channels = 2;
+    uint32_t data_start = 0;
+    uint32_t data_len = 0;
+
+    while (!feof(f)) {
+        char cid[4];
+        uint32_t csz = 0;
+        if (fread(cid, 1, 4, f) != 4 || fread(&csz, 4, 1, f) != 1) {
+            break;
+        }
+        if (memcmp(cid, "fmt ", 4) == 0) {
+            uint16_t fmt_tag = 0;
+            uint16_t n_chan = 0;
+            uint32_t s_rate = 0;
+            if (fread(&fmt_tag, 2, 1, f) == 1 &&
+                fread(&n_chan, 2, 1, f) == 1 &&
+                fread(&s_rate, 4, 1, f) == 1) {
+                channels = (int)n_chan;
+            }
+            if (csz > 8) {
+                fseek(f, (long)(csz - 8), SEEK_CUR);
+            }
+        } else if (memcmp(cid, "data", 4) == 0) {
+            data_start = (uint32_t)ftell(f);
+            data_len = csz;
+            break;
+        } else {
+            fseek(f, (long)csz, SEEK_CUR);
+        }
+    }
+
+    if (data_start == 0 || data_len == 0) {
+        fclose(f);
+        return false;
+    }
+
+    pthread_mutex_lock(&audio->lock);
+    if (audio->bgm_file) {
+        fclose(audio->bgm_file);
+        audio->bgm_file = NULL;
+    }
+    audio->bgm_file = f;
+    audio->bgm_data_start = data_start;
+    audio->bgm_data_length = data_len;
+    audio->bgm_bytes_read = 0;
+    audio->bgm_channels = (channels > 0) ? channels : 2;
+    audio->bgm_volume = volume;
+    audio->bgm_loop = loop;
+    audio->bgm_playing = true;
+    fseek(audio->bgm_file, (long)data_start, SEEK_SET);
+    pthread_mutex_unlock(&audio->lock);
+
+    return true;
+}
+
+void zero_audio_stop_bgm(ZeroAudioEngine *audio) {
+    if (!audio) return;
+    pthread_mutex_lock(&audio->lock);
+    if (audio->bgm_file) {
+        fclose(audio->bgm_file);
+        audio->bgm_file = NULL;
+    }
+    audio->bgm_playing = false;
+    audio->bgm_bytes_read = 0;
+    pthread_mutex_unlock(&audio->lock);
+}
+
+void zero_audio_set_bgm_volume(ZeroAudioEngine *audio, float volume) {
+    if (!audio) return;
+    pthread_mutex_lock(&audio->lock);
+    audio->bgm_volume = volume;
     pthread_mutex_unlock(&audio->lock);
 }
 
@@ -277,6 +395,48 @@ void zero_audio_synthesize_buffer(ZeroAudioEngine *audio, int16_t *out_samples, 
         audio->sfx_phase = 0.0f;
         audio->params.trigger_countdown_green = false;
     }
+    if (audio->params.trigger_takedown) {
+        audio->sfx_type = ZERO_SFX_TAKEDOWN;
+        audio->sfx_timer = 0.50f;
+        audio->sfx_phase = 0.0f;
+        audio->params.trigger_takedown = false;
+    }
+    if (audio->params.trigger_near_miss) {
+        audio->sfx_type = ZERO_SFX_NEAR_MISS;
+        audio->sfx_timer = 0.35f;
+        audio->sfx_phase = 0.0f;
+        audio->params.trigger_near_miss = false;
+    }
+    if (audio->params.trigger_hyper_drift) {
+        audio->sfx_type = ZERO_SFX_HYPER_DRIFT;
+        audio->sfx_timer = 0.40f;
+        audio->sfx_phase = 0.0f;
+        audio->params.trigger_hyper_drift = false;
+    }
+    if (audio->params.trigger_shockwave) {
+        audio->sfx_type = ZERO_SFX_SHOCKWAVE;
+        audio->sfx_timer = 0.55f;
+        audio->sfx_phase = 0.0f;
+        audio->params.trigger_shockwave = false;
+    }
+    if (audio->params.trigger_airtime_stunt) {
+        audio->sfx_type = ZERO_SFX_AIRTIME_STUNT;
+        audio->sfx_timer = 0.50f;
+        audio->sfx_phase = 0.0f;
+        audio->params.trigger_airtime_stunt = false;
+    }
+    if (audio->params.trigger_turbo_bov) {
+        audio->sfx_type = ZERO_SFX_TURBO_BOV;
+        audio->sfx_timer = 0.42f;
+        audio->sfx_phase = 0.0f;
+        audio->params.trigger_turbo_bov = false;
+    }
+    if (audio->params.trigger_ramp_launch) {
+        audio->sfx_type = ZERO_SFX_RAMP_LAUNCH;
+        audio->sfx_timer = 0.48f;
+        audio->sfx_phase = 0.0f;
+        audio->params.trigger_ramp_launch = false;
+    }
 
     const float sample_rate = (float)ZERO_AUDIO_SAMPLE_RATE;
     const float dt = 1.0f / sample_rate;
@@ -303,6 +463,9 @@ void zero_audio_synthesize_buffer(ZeroAudioEngine *audio, int16_t *out_samples, 
 
     /* Engine throttle-modulated resonant lowpass cutoff */
     float fc_engine = 320.0f + 3280.0f * throttle + 800.0f * (rpm / 7500.0f);
+    if (audio->params.is_boosting) {
+        fc_engine *= audio->params.is_shockwave ? 0.28f : 0.42f; /* Adrenaline low-pass filter muffling */
+    }
     if (fc_engine < 100.0f) fc_engine = 100.0f;
     if (fc_engine > 18000.0f) fc_engine = 18000.0f;
     float wc_eng = ZERO_TWO_PI * fc_engine * dt;
@@ -353,6 +516,25 @@ void zero_audio_synthesize_buffer(ZeroAudioEngine *audio, int16_t *out_samples, 
         }
         float s_engine = audio->engine_lpf_state;
 
+        /* Gear mesh whine overtone */
+        float whine_hz = f_fire * 3.5f;
+        audio->gear_whine_phase += whine_hz * dt;
+        if (audio->gear_whine_phase >= 1.0f) audio->gear_whine_phase -= 1.0f;
+        float whine = sinf(ZERO_TWO_PI * audio->gear_whine_phase) * 0.05f * throttle;
+        s_engine += whine;
+
+        /* Twin-turbo spool whistle under sustained throttle */
+        if (throttle > 0.6f) {
+            audio->turbo_spool = fminf(1.0f, audio->turbo_spool + dt * 0.6f);
+        } else {
+            audio->turbo_spool = fmaxf(0.0f, audio->turbo_spool - dt * 0.8f);
+        }
+        float turbo_hz = 1200.0f + audio->turbo_spool * 2400.0f;
+        audio->turbo_phase += turbo_hz * dt;
+        if (audio->turbo_phase >= 1.0f) audio->turbo_phase -= 1.0f;
+        float s_turbo = sinf(ZERO_TWO_PI * audio->turbo_phase) * audio->turbo_spool * 0.04f;
+        s_engine += s_turbo;
+
         /* 2. Lateral Tire Slip Squeal */
         float x_tire = zero_audio_xorshift32(&audio->noise_seed);
         float y_tire = s_tire_b0 * (x_tire - audio->tire_bpf_x2)
@@ -372,15 +554,36 @@ void zero_audio_synthesize_buffer(ZeroAudioEngine *audio, int16_t *out_samples, 
 
         float tremolo_t = (float)(audio->ring_write_pos % ZERO_AUDIO_SAMPLE_RATE) * dt;
         float tremolo = 1.0f + 0.25f * sinf(ZERO_TWO_PI * 32.0f * tremolo_t);
-        float s_tire = y_tire * tire_base_gain * tremolo;
 
-        /* 3. Aerodynamic Wind Noise */
+        /* Stick-slip intermittent chirp oscillation */
+        float stick_slip_freq = 85.0f + tire_slip * 220.0f;
+        audio->stick_slip_phase += stick_slip_freq * dt;
+        if (audio->stick_slip_phase >= 1.0f) audio->stick_slip_phase -= 1.0f;
+        float stick_slip_am = 0.75f + 0.25f * sinf(ZERO_TWO_PI * audio->stick_slip_phase);
+
+        float s_tire = y_tire * tire_base_gain * tremolo * stick_slip_am;
+
+        /* 3. Aerodynamic Wind Noise & Slipstream Drafting */
         float x_wind = zero_audio_xorshift32(&audio->noise_seed);
         audio->wind_lpf_state += alpha_wind * (x_wind - audio->wind_lpf_state);
         if (isnan(audio->wind_lpf_state) || isinf(audio->wind_lpf_state)) {
             audio->wind_lpf_state = 0.0f;
         }
-        float s_wind = audio->wind_lpf_state * wind_gain;
+        float effective_wind_gain = wind_gain + audio->params.draft_factor * 0.40f;
+        float s_wind = audio->wind_lpf_state * effective_wind_gain;
+
+        /* 3b. Ramanujan Overdrive Rocket Jet Turbine Sound */
+        float s_boost = 0.0f;
+        if (audio->params.is_boosting) {
+            float boost_mult = audio->params.is_shockwave ? 1.45f : 1.0f;
+            audio->boost_phase += ZERO_TWO_PI * (audio->params.is_shockwave ? 2240.0f : 1680.0f) * dt;
+            if (audio->boost_phase >= ZERO_TWO_PI) {
+                audio->boost_phase -= ZERO_TWO_PI;
+            }
+            float b_whine = sinf(audio->boost_phase) * 0.22f + sinf(audio->boost_phase * 1.5f) * 0.12f;
+            float b_roar = zero_audio_xorshift32(&audio->noise_seed) * 0.38f;
+            s_boost = (b_whine + b_roar) * 0.65f * boost_mult;
+        }
 
         /* 4. Gear Shift Pop / Backfire */
         float s_pop = 0.0f;
@@ -422,6 +625,79 @@ void zero_audio_synthesize_buffer(ZeroAudioEngine *audio, int16_t *out_samples, 
                 float triad = sinf(p1) + 0.8f * sinf(p1 * 1.25f) + 0.7f * sinf(p1 * 1.5f);
                 s_sfx = (triad * (1.0f / 2.5f)) * env * 0.7f;
                 audio->sfx_phase += ZERO_TWO_PI * 880.0f * dt;
+            } else if (audio->sfx_type == ZERO_SFX_TAKEDOWN) {
+                /* Arcade Impact Slam + Brass Chime: 520Hz ascending to 1040Hz + sub boom */
+                float t_sfx = 0.50f - audio->sfx_timer;
+                float env = expf(-t_sfx / 0.12f) * (1.0f - (t_sfx / 0.50f));
+                if (env < 0.0f) env = 0.0f;
+                float freq = 320.0f + 720.0f * (t_sfx / 0.50f);
+                audio->sfx_phase += ZERO_TWO_PI * freq * dt;
+                float p = audio->sfx_phase;
+                float chord = sinf(p) + 0.7f * sinf(p * 1.5f) + 0.5f * sinf(p * 2.0f);
+                float sub_boom = sinf(ZERO_TWO_PI * 65.0f * t_sfx) * expf(-t_sfx / 0.08f) * 0.8f;
+                s_sfx = ((chord * 0.4f) + sub_boom) * env * 0.85f;
+            } else if (audio->sfx_type == ZERO_SFX_NEAR_MISS) {
+                /* Supersonic Doppler Razor Whoosh: 1400Hz gliding to 700Hz */
+                float t_sfx = 0.35f - audio->sfx_timer;
+                float env = sinf((t_sfx / 0.35f) * 3.14159265f);
+                float freq = 1450.0f - 850.0f * (t_sfx / 0.35f);
+                audio->sfx_phase += ZERO_TWO_PI * freq * dt;
+                float nz = zero_audio_xorshift32(&audio->noise_seed);
+                s_sfx = (sinf(audio->sfx_phase) * 0.55f + nz * 0.45f) * env * 0.65f;
+            } else if (audio->sfx_type == ZERO_SFX_HYPER_DRIFT) {
+                /* Hyper Drift High-Octane Synthesizer Chime (Ascending triad arpeggio: 660Hz -> 880Hz -> 1320Hz) */
+                float t_sfx = 0.40f - audio->sfx_timer;
+                float env = expf(-t_sfx / 0.14f) * (1.0f - (t_sfx / 0.40f));
+                if (env < 0.0f) env = 0.0f;
+                float step = floorf(t_sfx * 12.0f);
+                float f_arp = 660.0f * powf(1.5f, fmodf(step, 3.0f));
+                audio->sfx_phase += ZERO_TWO_PI * f_arp * dt;
+                float chime = sinf(audio->sfx_phase) + 0.4f * sinf(audio->sfx_phase * 2.0f);
+                s_sfx = chime * env * 0.70f;
+            } else if (audio->sfx_type == ZERO_SFX_SHOCKWAVE) {
+                /* Nitro Shockwave Sub-Bass Detonation & Supersonic Pulse */
+                float t_sfx = 0.55f - audio->sfx_timer;
+                float env = expf(-t_sfx / 0.16f) * (1.0f - (t_sfx / 0.55f));
+                if (env < 0.0f) env = 0.0f;
+                float f_sub = 140.0f - 105.0f * (t_sfx / 0.55f);
+                audio->sfx_phase += ZERO_TWO_PI * f_sub * dt;
+                float sub_boom = sinf(audio->sfx_phase);
+                float nz = zero_audio_xorshift32(&audio->noise_seed);
+                float pulse = sinf(audio->sfx_phase * 16.0f) * expf(-t_sfx / 0.04f);
+                s_sfx = (sub_boom * 0.65f + nz * 0.25f + pulse * 0.40f) * env * 0.95f;
+            } else if (audio->sfx_type == ZERO_SFX_AIRTIME_STUNT) {
+                /* 360 Flat Spin / Airborne Stunt Triumph Fanfare (C5 -> E5 -> G5 -> C6) */
+                float t_sfx = 0.50f - audio->sfx_timer;
+                float env = expf(-t_sfx / 0.18f) * (1.0f - (t_sfx / 0.50f));
+                if (env < 0.0f) env = 0.0f;
+                int step = (int)floorf(t_sfx * 16.0f);
+                if (step > 3) step = 3;
+                float notes[4] = { 523.25f, 659.25f, 783.99f, 1046.50f };
+                audio->sfx_phase += ZERO_TWO_PI * notes[step] * dt;
+                float chime = sinf(audio->sfx_phase) + 0.35f * sinf(audio->sfx_phase * 2.0f);
+                s_sfx = chime * env * 0.75f;
+            } else if (audio->sfx_type == ZERO_SFX_TURBO_BOV) {
+                /* Twin-Scroll Turbo Pneumatic Flutter & Surge (Sutututu / Blow-off Valve) */
+                float t_sfx = 0.42f - audio->sfx_timer;
+                float env = expf(-t_sfx / 0.14f) * (1.0f - (t_sfx / 0.42f));
+                if (env < 0.0f) env = 0.0f;
+                float flutter = 0.5f + 0.5f * sinf(ZERO_TWO_PI * 18.0f * t_sfx);
+                float f_whistle = 2600.0f - 1200.0f * (t_sfx / 0.42f);
+                audio->sfx_phase += ZERO_TWO_PI * f_whistle * dt;
+                float nz = zero_audio_xorshift32(&audio->noise_seed);
+                float whistle = sinf(audio->sfx_phase);
+                s_sfx = (whistle * 0.40f + nz * 0.60f) * flutter * env * 0.72f;
+            } else if (audio->sfx_type == ZERO_SFX_RAMP_LAUNCH) {
+                /* Supersonic Ramp Launch: Hydraulic suspension pop + rising pitch jet whoosh (180Hz -> 850Hz) */
+                float t_sfx = 0.48f - audio->sfx_timer;
+                float env = expf(-t_sfx / 0.16f) * (1.0f - (t_sfx / 0.48f));
+                if (env < 0.0f) env = 0.0f;
+                float f_launch = 180.0f + 670.0f * (t_sfx / 0.48f);
+                audio->sfx_phase += ZERO_TWO_PI * f_launch * dt;
+                float nz = zero_audio_xorshift32(&audio->noise_seed);
+                float pop = sinf(ZERO_TWO_PI * 75.0f * t_sfx) * expf(-t_sfx / 0.05f) * 0.75f;
+                float whoosh = sinf(audio->sfx_phase) * 0.45f + nz * 0.35f;
+                s_sfx = (pop + whoosh) * env * 0.88f;
             }
 
             if (audio->sfx_phase >= ZERO_TWO_PI * 4.0f) {
@@ -456,13 +732,36 @@ void zero_audio_synthesize_buffer(ZeroAudioEngine *audio, int16_t *out_samples, 
             }
         }
 
-        /* 7. Master Mixer with Hyperbolic Tangent Soft-Clipping Saturation */
-        float mix = s_engine * 0.55f
-                  + s_tire * 0.45f
-                  + s_wind * 0.35f
-                  + s_pop * 0.50f
-                  + s_sfx * 0.60f
-                  + s_crash * 0.75f;
+        /* 7. Background Music Streaming Track */
+        float s_bgm = 0.0f;
+        if (audio->bgm_playing && audio->bgm_file) {
+            int16_t bgm_samp[2] = {0, 0};
+            size_t n_read = fread(bgm_samp, sizeof(int16_t), (size_t)audio->bgm_channels, audio->bgm_file);
+            if (n_read == (size_t)audio->bgm_channels) {
+                audio->bgm_bytes_read += (uint32_t)(n_read * sizeof(int16_t));
+                float mono = (audio->bgm_channels == 2) ?
+                             0.5f * (float)(bgm_samp[0] + bgm_samp[1]) :
+                             (float)bgm_samp[0];
+                s_bgm = (mono / 32768.0f) * audio->bgm_volume;
+            } else {
+                if (audio->bgm_loop) {
+                    fseek(audio->bgm_file, (long)audio->bgm_data_start, SEEK_SET);
+                    audio->bgm_bytes_read = 0;
+                } else {
+                    audio->bgm_playing = false;
+                }
+            }
+        }
+
+        /* 8. Master Mixer with Hyperbolic Tangent Soft-Clipping Saturation */
+        float mix = s_engine * 0.50f
+                  + s_tire * 0.40f
+                  + s_wind * 0.30f
+                  + s_boost * 0.55f
+                  + s_pop * 0.45f
+                  + s_sfx * 0.55f
+                  + s_crash * 0.70f
+                  + s_bgm * 0.45f;
 
         float sat = tanhf(mix);
         if (is_muted) {

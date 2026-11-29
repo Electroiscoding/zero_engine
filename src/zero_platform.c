@@ -139,9 +139,16 @@ void zero_platform_poll_events(ZeroPlatformState *platform) {
                 KeySym ksym = XLookupKeysym(&ev.xkey, 0);
                 if (ksym < 256) {
                     platform->keys[ksym] = true;
+                } else if (ksym == XK_Return || ksym == XK_KP_Enter) {
+                    platform->keys[10] = true;
+                    platform->keys[13] = true;
                 } else if (ksym >= 0xFF50 && ksym <= 0xFF57) {
                     // Map XK_Home..XK_Down (XK_Left=0xFF51, XK_Up=0xFF52, XK_Right=0xFF53, XK_Down=0xFF54) to 256 + offset
                     platform->keys[256 + (ksym - 0xFF50)] = true;
+                } else if (ksym == XK_Shift_L || ksym == XK_Shift_R) {
+                    platform->keys[16] = true;
+                } else if (ksym == XK_BackSpace) {
+                    platform->keys[8] = true;
                 }
                 if (ksym == XK_Escape) {
                     platform->should_close = true;
@@ -152,8 +159,15 @@ void zero_platform_poll_events(ZeroPlatformState *platform) {
                 KeySym ksym = XLookupKeysym(&ev.xkey, 0);
                 if (ksym < 256) {
                     platform->keys[ksym] = false;
+                } else if (ksym == XK_Return || ksym == XK_KP_Enter) {
+                    platform->keys[10] = false;
+                    platform->keys[13] = false;
                 } else if (ksym >= 0xFF50 && ksym <= 0xFF57) {
                     platform->keys[256 + (ksym - 0xFF50)] = false;
+                } else if (ksym == XK_Shift_L || ksym == XK_Shift_R) {
+                    platform->keys[16] = false;
+                } else if (ksym == XK_BackSpace) {
+                    platform->keys[8] = false;
                 }
                 break;
             }

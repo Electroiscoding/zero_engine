@@ -128,4 +128,15 @@ static const float g_track_spline[120][2] = {
     {123.5754f, -8.4192f},
 };
 
+#include "zero_track_spline_ext.h"
+
+static inline const float (*zero_track_get_spline(int track_idx))[2] {
+    if (track_idx == 1) return g_track_spline_sunset;
+    if (track_idx == 2) return g_track_spline_midnight;
+    return g_track_spline;
+}
+
+const float (*zero_track_get_active_spline(void))[2];
+
 #endif
+
