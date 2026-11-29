@@ -13,17 +13,49 @@ An ultra-lightweight, zero-dependency 3D game and physics engine written in pure
 
 ## Quickstart
 
-### Build and Run Tests
+### Option 1: Standalone Linux Release (No Compilation Needed)
+Download the standalone release bundle from [GitHub Releases](https://github.com/Electroiscoding/zero_engine/releases/tag/v0.2.0-multiplayer):
 ```bash
-make test
+tar -xzf zero_engine_linux.tar.gz
+cd zero_engine_linux
+./run.sh
 ```
 
-### Build Targets
+### Option 2: Build From Source
 ```bash
-make          # Compiles build/libzero_engine.a and build/test_zero_engine
-make test     # Runs the automated test verification suite
-make clean    # Cleans build artifacts
+# Compile library, demo, and test suite
+make -j$(nproc)
+
+# Run full automated test suite (100% headless pass)
+make test
+
+# Launch the game
+./build/demo_race_game
 ```
+
+## How to Play & Controls
+
+### Vehicle Controls
+* **W / Up Arrow**: Accelerate / Throttle
+* **S / Down Arrow**: Brake / Reverse
+* **A / Left Arrow**: Steer Left
+* **D / Right Arrow**: Steer Right
+* **Spacebar**: Handbrake / Drift
+* **C**: Cycle Camera View (Cockpit / Chase Close / Chase Far)
+* **R**: Reset Car to Track Centerline
+* **Escape**: Pause / Return to Menu
+
+### Multiplayer Setup (LAN / WAN)
+* **Host a Room**:
+  1. Click **MULTIPLAYER** -> **HOST ROOM**.
+  2. Configure your match: Circuit, Time of Day (Daylight, Sunset, Midnight, Overcast), Lap Count, and AI Bot fill.
+  3. Manage driver slots: toggle empty slots between `[OPEN]`, `[BOT]`, `[LOCK]`, or `[KICK]` guests.
+  4. Once players join, click **[START MATCH]**.
+* **Join a Room**:
+  * **Via Terminal**: `./run.sh --join <HOST_IP_OR_ROOM_CODE>`
+  * **Via In-Game Menu**: Click **MULTIPLAYER** -> **JOIN ROOM**, type the IP address or 6-character room code, and press **Enter**.
+* **Playing Across the Internet (WAN)**:
+  * Install and activate a mesh network like [Tailscale](https://tailscale.com) (`sudo tailscale up`), then join using the host's 100.x.y.z IP.
 
 ## Architecture
 See `ZERO_ENGINE_MASTER_ARCHITECTURE.md` for full mathematical derivations, data-oriented memory layouts, and physics specifications.
