@@ -1,5 +1,7 @@
 # Zero Engine
 
+> 📖 **Personal Reflection**: Read the [Developer's Note](DEVELOPER_NOTE.md) on how this game engine came to life.
+
 An ultra-lightweight, zero-dependency 3D game and physics engine written in pure C for 64-bit Linux. Designed specifically for AI coding agents, high-fidelity rendering on low-spec hardware, and rock-solid deterministic simulation.
 
 ## Core Features
